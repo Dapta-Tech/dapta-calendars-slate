@@ -1276,6 +1276,26 @@ describe('CalendarEffects — booking lifecycle → CalendarProvider port (E4/B9
       for (const u of provider.updated) expect('description' in u).toBe(false);
     });
 
+    it("without one, a room the booking first gets on a move reaches a co-host's copy", async () => {
+      const provider = new RecordingCalendarProvider();
+      const effects = new CalendarEffects(provider, db);
+      const uid = await teamConferencingBooking();
+      // The create minted no room; the organizer's move returns the first one.
+      const create = provider.createEvent.bind(provider);
+      provider.createEvent = async (input) => ({ ...(await create(input)), meetingUrl: null });
+      await (effects as unknown as Awaitable).writeEvent(uid);
+      expect(await roomsByDestination(uid)).toEqual({ [CAL_REF]: null, 'cal-dest-2': null });
+
+      await (effects as unknown as Awaitable).moveEvent(uid);
+      const byRef = Object.fromEntries(provider.updated.map((u) => [u.connectionRef, u.description]));
+      expect(byRef).toEqual({ [CAL_REF]: undefined, 'cal-dest-2': `${JOIN}: https://meet/x` });
+      expect(await roomsByDestination(uid)).toEqual({ [CAL_REF]: 'https://meet/x', 'cal-dest-2': 'https://meet/x' });
+
+      // The room is stored now: the next move leaves the copy alone.
+      await (effects as unknown as Awaitable).moveEvent(uid);
+      expect('description' in provider.updated.at(-1)!).toBe(false);
+    });
+
     it("without one, a co-host's copy the first attempt did not reach is taken off the dead room on the retry, once", async () => {
       const provider = new RecordingCalendarProvider();
       const effects = new CalendarEffects(provider, db);

@@ -131,18 +131,16 @@ async function replaceBookingEvent(
   referenceId: string,
   next: { externalEventId: string; externalCalendarId: string | null; meetingUrl: string | null; allRows: boolean },
 ): Promise<void> {
+  if (!next.allRows) {
+    await fillBookingReference(db, referenceId, next);
+    return;
+  }
   await db.run(
-    next.allRows
-      ? sql`UPDATE booking_reference
+    sql`UPDATE booking_reference
             SET external_event_id = CASE WHEN id = ${referenceId} THEN ${next.externalEventId} ELSE external_event_id END,
                 external_calendar_id = CASE WHEN id = ${referenceId} THEN ${next.externalCalendarId} ELSE external_calendar_id END,
                 meeting_url = CASE WHEN id = ${referenceId} THEN ${next.meetingUrl} ELSE NULL END
             WHERE booking_id = ${bookingId} AND type = 'calendar_event'`
-      : sql`UPDATE booking_reference
-            SET external_event_id = ${next.externalEventId},
-                external_calendar_id = ${next.externalCalendarId},
-                meeting_url = ${next.meetingUrl}
-            WHERE id = ${referenceId}`,
   );
 }
 
@@ -552,12 +550,15 @@ export class CalendarEffects {
         // leaves the event's body as it is); an emptied one is sent empty, to
         // clear it. A co-host's copy keeps its join line, with the room the
         // organizer's event has now.
-        // Without a template a co-host's copy is rewritten ONLY to take it off
-        // a dead room: the organizer's event was written again in this run
-        // (`roomReplaced`) or in an earlier attempt of it (`stale`). An
-        // ordinary move sends no body, so what a co-host wrote on their own
-        // copy stays. Co-host copies are written quietly.
-        ...(ctx.description !== null || (!isOrganizer && (roomReplaced || stale))
+        // Without a template a co-host's copy is rewritten ONLY when its join
+        // line is out of date: the organizer's event was written again in
+        // this run (`roomReplaced`) or in an earlier attempt of it (`stale`),
+        // or this move gave the booking a room it did not have stored (the
+        // first one, or another one). An ordinary move sends no body, so what
+        // a co-host wrote on their own copy stays. Co-host copies are written
+        // quietly.
+        ...(ctx.description !== null ||
+        (!isOrganizer && (roomReplaced || stale || (meetingUrl !== null && meetingUrl !== storedUrl)))
           ? { description: eventBody(ctx, isOrganizer ? null : roomReplaced ? meetingUrl : (meetingUrl ?? storedUrl)) ?? '' }
           : {}),
         startUtc: ctx.startUtc,
