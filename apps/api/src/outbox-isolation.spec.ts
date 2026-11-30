@@ -16,6 +16,7 @@ import {
   seed,
   sql,
   type Db,
+  upsertNotificationSetting,
 } from '@slate/db';
 import { DisabledCalendarProvider, type CalendarProvider } from '@slate/calendar';
 import { loadServerEnv, type ServerEnv } from '@slate/config/env';
@@ -679,6 +680,9 @@ describe('OutboxWorker: isolation, backoff, horizon, leases (F7)', () => {
       const uid = await booked();
       await withEvent(uid, 'evt-follow');
       cal.removed.add('evt-follow');
+      // The account sends follow-ups (off by default): the deleted event is
+      // asked about only for a mail that would otherwise go out.
+      await upsertNotificationSetting(db, accountId, 'follow_up', { enabled: true });
       const mail = await enqueueOutbox(db, {
         kind: 'email',
         action: 'follow_up',

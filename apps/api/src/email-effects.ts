@@ -1022,9 +1022,11 @@ export class EmailEffects {
     // A calendar write still on its way (a reschedule that will write the
     // deleted event again, a create) means the event is about to be there:
     // send. Deciding now would race it and drop the moved meeting's reminder.
+    // A `reinvite` only asks the provider to invite and never writes an event
+    // (the same reading as `hasPendingCalendarJob`), so it is not one.
     const writing = await this.db.get<{ id: string }>(
       sql`SELECT id FROM outbox
-          WHERE kind = 'calendar' AND booking_uid = ${uid} AND status = 'pending' AND action <> 'delete'
+          WHERE kind = 'calendar' AND booking_uid = ${uid} AND status = 'pending' AND action NOT IN ('delete', 'reinvite')
           LIMIT 1`,
     );
     if (writing) return false;
@@ -1112,11 +1114,6 @@ export class EmailEffects {
         throw new OutboxSkipError(`reminder for ${n.uid} skipped: the meeting has already started`);
       }
     }
-    if ((kind === 'reminder' || kind === 'follow_up') && n.uid && (await this.hostDeletedEvent(n.uid))) {
-      // The meeting the host took off their calendar: no reminder before it,
-      // no "how did it go" after it.
-      throw new OutboxSkipError(`${kind} for ${n.uid} skipped: the host deleted the event from their calendar`);
-    }
     if ((kind === 'reminder' || kind === 'follow_up') && n.reminderId && n.uid) {
       // A reminder row can sit dormant for 28 days, so the switch is re-read at
       // delivery — the same reason the account toggle was re-read before this
@@ -1177,6 +1174,12 @@ export class EmailEffects {
         );
         return;
       }
+    }
+    if ((kind === 'reminder' || kind === 'follow_up') && n.uid && (await this.hostDeletedEvent(n.uid))) {
+      // The meeting the host took off their calendar: no reminder before it,
+      // no "how did it go" after it. Asked after the toggle gates above, so a
+      // silenced row costs no query and no calendar lookup.
+      throw new OutboxSkipError(`${kind} for ${n.uid} skipped: the host deleted the event from their calendar`);
     }
     // Compatibility backfill, not a delivery-time variable: a host-side row
     // queued before the payload carried the host's zone (a reminder can sit for
