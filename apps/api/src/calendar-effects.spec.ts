@@ -131,7 +131,7 @@ class NotifyingCalendarProvider implements CalendarProvider {
 
 // Awaitable views of the fire-and-forget effect methods (production callers do
 // not await them; tests exercise the same private core deterministically).
-type Job = { id: string; attempts: number };
+type Job = { id: string; attempts: number; mark?: Record<string, unknown> | null };
 type Awaitable = {
   writeEvent(uid: string, inviteeEmailId?: string, job?: Job): Promise<void>;
   removeEvent(uid: string, inviteeEmailId?: string, job?: Job): Promise<void>;
@@ -1031,6 +1031,28 @@ describe('CalendarEffects — booking lifecycle → CalendarProvider port (E4/B9
     expect(provider.updated[0]!.reportDeleted).toBe(true);
     // The next move reaches the new event in place: no third event.
     await (effects as unknown as Awaitable).moveEvent(uid);
+    expect(provider.updated.at(-1)!.externalEventId).toBe('evt-2');
+    expect(provider.created).toHaveLength(2);
+  });
+
+  it('writing the organizer event again is recorded on the job, so a retry keeps the new room', async () => {
+    const provider = new RecordingCalendarProvider();
+    const effects = new CalendarEffects(provider, db);
+    const uid = await bookFirstSlot();
+    await db.run(
+      sql`UPDATE booking SET location_kind = 'conferencing' WHERE uid = ${uid}`,
+    );
+    await (effects as unknown as Awaitable).writeEvent(uid);
+    provider.removedOnCalendar.add('evt-1');
+    const jobId = await enqueueOutbox(db, { kind: 'calendar', action: 'reschedule', bookingUid: uid, now: 0 });
+    const job = { id: jobId, attempts: 0, mark: null };
+
+    await (effects as unknown as Awaitable).moveEvent(uid, undefined, job);
+
+    const row = await db.get<{ payload: string | null }>(sql`SELECT payload FROM outbox WHERE id = ${jobId}`);
+    expect(JSON.parse(row!.payload!)).toMatchObject({ roomReplaced: true });
+    // The retry (mark read back) moves the new event in place and keeps the stored room.
+    await (effects as unknown as Awaitable).moveEvent(uid, undefined, { ...job, mark: JSON.parse(row!.payload!) });
     expect(provider.updated.at(-1)!.externalEventId).toBe('evt-2');
     expect(provider.created).toHaveLength(2);
   });

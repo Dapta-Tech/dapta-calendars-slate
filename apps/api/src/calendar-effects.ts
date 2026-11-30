@@ -491,7 +491,9 @@ export class CalendarEffects {
     // Set once the organizer's event had to be written again: its room went
     // with the deleted event, so every row and every co-host copy follows the
     // new one (or none).
-    let roomReplaced = false;
+    let roomReplaced = Boolean(job?.mark?.roomReplaced);
+    // A retry after the replacement: the new room (or none) is already stored.
+    if (roomReplaced) meetingUrl = storedUrl;
     for (const ref of ordered) {
       // Identity, not position: if NO movable ref belongs to the organizer, none
       // is the organizer, and nobody re-mints — rather than promoting an
@@ -556,10 +558,13 @@ export class CalendarEffects {
         if (isOrganizer) {
           meetingUrl = created.meetingUrl ?? null;
           roomReplaced = wantsLink || Boolean(storedUrl);
+          if (roomReplaced) await this.recordRoomReplaced(ctx.bookingId, meetingUrl, inviteeEmailId, job);
         }
         continue;
       }
-      if (isOrganizer) meetingUrl = updated.meetingUrl ?? null;
+      // A retry after the replacement keeps the room it stored unless this
+      // move volunteers a newer one; a plain move takes what the move says.
+      if (isOrganizer) meetingUrl = roomReplaced ? (updated.meetingUrl ?? meetingUrl) : (updated.meetingUrl ?? null);
     }
     // Persist ONLY a non-null URL, and ONLY after every move landed — one
     // booking-wide UPDATE rather than per-ref inside the loop. A throw partway
@@ -568,14 +573,36 @@ export class CalendarEffects {
     // one. A backend that keeps the same room and simply does not echo it must
     // never blank a good stored link.
     if (meetingUrl) await setBookingReferenceMeetingUrl(this.db, ctx.bookingId, meetingUrl);
-    else if (roomReplaced) {
-      // The old room went with the deleted event and the new one has none:
-      // clear the dead link everywhere rather than keep sending it.
-      await this.db.run(
-        sql`UPDATE booking_reference SET meeting_url = NULL
-            WHERE booking_id = ${ctx.bookingId} AND type = 'calendar_event'`,
-      );
+  }
+
+  /**
+   * The organizer's event was written again, so its room changed. Stored at
+   * once, before any co-host copy is touched: the new room (or none, clearing
+   * the dead link) on every row, and on the job's own mark, so a retry after a
+   * co-host failure still rewrites the copies left with the old room.
+   */
+  private async recordRoomReplaced(
+    bookingId: string,
+    meetingUrl: string | null,
+    inviteeEmailId: string | undefined,
+    job: CalendarJobRow | undefined,
+  ): Promise<void> {
+    await this.db.run(
+      sql`UPDATE booking_reference SET meeting_url = ${meetingUrl}
+          WHERE booking_id = ${bookingId} AND type = 'calendar_event'`,
+    );
+    if (!job) return;
+    // Read back what the row holds now: an earlier step this run may have
+    // marked it (providerMuted) after the claim this job carries.
+    const row = await this.db.get<{ payload: string | null }>(sql`SELECT payload FROM outbox WHERE id = ${job.id} LIMIT 1`);
+    let current: CalendarChangeMark | null = null;
+    try {
+      current = row?.payload ? (JSON.parse(row.payload) as CalendarChangeMark) : null;
+    } catch {
+      current = null;
     }
+    const base: CalendarChangeMark = current ?? job.mark ?? { inviteeEmailId: inviteeEmailId ?? '' };
+    await writeCalendarChangeMark(this.db, job.id, { ...base, roomReplaced: true });
   }
 
   /**
@@ -829,6 +856,8 @@ export class CalendarEffects {
         timeZone: series.anchor.timeZone,
         sendInvitations: true,
         recurrence: await this.recurrenceOf(series),
+        // A 404/410 comes back as cancelled and is skipped below, not retried to failure.
+        reportDeleted: true,
       });
       if (updated.cancelled) {
         // Accepted but still deleted (Google): recorded as such, never as done.
@@ -1037,6 +1066,8 @@ export class CalendarEffects {
       return;
     }
     const event = {
+      // A deleted event comes back as cancelled (skipped below), on any backend.
+      reportDeleted: true,
       connectionRef: destination,
       calendarId: target.externalCalendarId ?? ctx.destinationCalendarIds[destination],
       externalEventId: target.externalEventId!,

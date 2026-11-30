@@ -1201,8 +1201,12 @@ export class EmailEffects {
       // no calendar row at all, so no link can ever arrive and there is nothing
       // to wait for. Gating on the kind would delay every one of those bookings
       // for the full budget and log a failure per attempt, for nothing.
+      //
+      // A reschedule waits even with a link stored: the move it goes with may
+      // have to write the organizer's event again (the host deleted it), which
+      // replaces the room, and the stored link would then be dead.
       const stillWriting =
-        !n.meetingUrl &&
+        (!n.meetingUrl || kind === 'reschedule') &&
         wantsConferencingLink(n.locationKind, n.location) &&
         LINK_AWARE_KINDS.has(kind) &&
         (await hasPendingCalendarJob(this.db, n.uid));
@@ -1217,7 +1221,9 @@ export class EmailEffects {
       }
       if (stillWriting) {
         this.log.warn(
-          `sending ${kind} for ${n.uid} WITHOUT a conferencing link — write-out has not produced one after ${attempts} attempts`,
+          n.meetingUrl
+            ? `sending ${kind} for ${n.uid} with the stored conferencing link — the move has not settled after ${attempts} attempts`
+            : `sending ${kind} for ${n.uid} WITHOUT a conferencing link — write-out has not produced one after ${attempts} attempts`,
         );
       }
     }

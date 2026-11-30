@@ -652,6 +652,27 @@ describe('OutboxWorker: isolation, backoff, horizon, leases (F7)', () => {
       expect((await status(mail)).status).toBe('done');
     });
 
+    it('a conferencing reschedule email with a link stored waits for the move still queued', async () => {
+      const worker = makeWorker();
+      const uid = await booked();
+      await withEvent(uid, 'evt-room');
+      await db.run(sql`UPDATE booking_reference SET meeting_url = 'https://meet/old' WHERE id = 'ref-evt-room'`);
+      // The move is queued for later: it may write the event again and replace the room.
+      await enqueueOutbox(db, { kind: 'calendar', action: 'reschedule', bookingUid: uid, now: 10_000_000 });
+      const mail = await enqueueOutbox(db, {
+        kind: 'email',
+        action: 'reschedule',
+        bookingUid: uid,
+        accountId,
+        payload: JSON.stringify({ ...JSON.parse(notification(accountId, uid)), locationKind: 'conferencing' }),
+        now: 0,
+      });
+      await worker.drainOnce(0);
+      const row = await status(mail);
+      expect(row.status).toBe('pending');
+      expect(row.lastError).toMatch(/waiting for the conferencing link/);
+    });
+
     it('a follow-up for a meeting the host deleted from their calendar is skipped too', async () => {
       const cal = lookupCalendar();
       const worker = makeWorker(envWith(), new DisabledCalendarProvider(), cal.provider);

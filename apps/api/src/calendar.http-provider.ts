@@ -687,12 +687,29 @@ export class ExternalCalendarProvider implements CalendarProvider {
         signal: controller.signal,
       });
     } catch (err) {
+      clearTimeout(timer);
       const detail = err instanceof Error ? err.message : String(err);
       throw new CalendarHttpError(0, op, detail);
+    }
+    // The deadline covers the body too: a backend that sends headers and then
+    // stalls must not hold a worker slot (the email lane looks events up).
+    let text: string;
+    try {
+      // Raced against the same deadline: not every body stream honours the
+      // abort signal once headers are in.
+      text = await Promise.race([
+        res.text(),
+        new Promise<never>((_, reject) => {
+          if (controller.signal.aborted) reject(new Error('timed out'));
+          controller.signal.addEventListener('abort', () => reject(new Error('timed out')), { once: true });
+        }),
+      ]);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new CalendarHttpError(0, op, `body read failed: ${detail}`);
     } finally {
       clearTimeout(timer);
     }
-    const text = await res.text();
     if (!res.ok) throw new CalendarHttpError(res.status, op, text.slice(0, 500), retryAfterMs(res));
     if (!text) return null;
     try {

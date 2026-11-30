@@ -148,6 +148,21 @@ describe('ExternalCalendarProvider (generic HTTP adapter)', () => {
     );
   });
 
+  it('a backend that sends headers and then stalls the body fails at the deadline', async () => {
+    const fetchImpl = (async () =>
+      ({ ok: true, status: 200, text: () => new Promise<string>(() => {}) }) as unknown as Response) as unknown as typeof fetch;
+    const provider = new ExternalCalendarProvider({
+      baseUrl: 'https://cal.example.test/',
+      tokenSource: new StaticTokenSource('tok-123'),
+      wire: new GenericRestWire(genericBackendFeatures('event-lookup')),
+      fetchImpl,
+      timeoutMs: 20,
+    });
+    await expect(provider.eventExists({ connectionRef: 'conn-A', externalEventId: 'ext-9' })).rejects.toBeInstanceOf(
+      CalendarHttpError,
+    );
+  });
+
   describe('an event deleted on the calendar', () => {
     const move = {
       connectionRef: 'conn-A',
