@@ -13,6 +13,7 @@ import {
   markOutboxDone,
   readCalendarChangeMark,
   tagCalendarChangeWithInviteeEmail,
+  loadBookingMeetingUrl,
   type Db,
 } from '@slate/db';
 import type {
@@ -1239,6 +1240,84 @@ describe('CalendarEffects — booking lifecycle → CalendarProvider port (E4/B9
       await (effects as unknown as Awaitable).moveEvent(uid);
       expect(provider.updated[0]!.description).toBe('');
       expect(eventBody({ description: '', organizerLocale: 'en' }, 'https://m')).toBe(`${JOIN}: https://m`);
+    });
+
+    /** A conferencing booking with a co-host (Jordan, on `cal-dest-2`) and no description template. */
+    async function teamConferencingBooking(): Promise<string> {
+      const uid = await bookFirstSlot();
+      const jordan = (await db.get<{ id: string }>(sql`SELECT id FROM member WHERE handle = 'jordan-lee'`))!.id;
+      const bookingId = (await db.get<{ id: string }>(sql`SELECT id FROM booking WHERE uid = ${uid}`))!.id;
+      await db.run(sql`UPDATE booking SET location_kind = 'conferencing' WHERE id = ${bookingId}`);
+      for (const m of [memberId, jordan]) {
+        await db.run(sql`INSERT INTO booking_host (id, booking_id, member_id, created_at) VALUES (${randomUUID()}, ${bookingId}, ${m}, ${Date.now()})`);
+      }
+      await db.run(
+        sql`INSERT INTO connected_calendar
+              (id, account_id, member_id, provider, external_id, primary_email, is_destination, check_conflicts, created_at)
+            VALUES (${randomUUID()}, ${accountId}, ${jordan}, ${'google'}, ${'cal-dest-2'}, ${null}, ${1}, ${1}, ${Date.now()})`,
+      );
+      return uid;
+    }
+    const roomsByDestination = async (uid: string): Promise<Record<string, string | null>> => {
+      const rows = await db.all<{ destination: string; meeting_url: string | null }>(
+        sql`SELECT br.destination, br.meeting_url FROM booking_reference br JOIN booking b ON b.id = br.booking_id
+            WHERE b.uid = ${uid} AND br.type = 'calendar_event'`,
+      );
+      return Object.fromEntries(rows.map((r) => [r.destination, r.meeting_url]));
+    };
+
+    it("without one, an ordinary move sends no body to a co-host's copy: their own notes stay", async () => {
+      const provider = new RecordingCalendarProvider();
+      const effects = new CalendarEffects(provider, db);
+      const uid = await teamConferencingBooking();
+      await (effects as unknown as Awaitable).writeEvent(uid);
+      await (effects as unknown as Awaitable).moveEvent(uid);
+      expect(provider.updated.map((u) => u.connectionRef)).toEqual([CAL_REF, 'cal-dest-2']);
+      for (const u of provider.updated) expect('description' in u).toBe(false);
+    });
+
+    it("without one, a co-host's copy the first attempt did not reach is taken off the dead room on the retry, once", async () => {
+      const provider = new RecordingCalendarProvider();
+      const effects = new CalendarEffects(provider, db);
+      const uid = await teamConferencingBooking();
+      await (effects as unknown as Awaitable).writeEvent(uid);
+      expect(await roomsByDestination(uid)).toEqual({ [CAL_REF]: 'https://meet/x', 'cal-dest-2': 'https://meet/x' });
+      // The organizer deletes their event; writing it again mints a new room.
+      provider.removedOnCalendar.add('evt-1');
+      provider.createEvent = (input) => {
+        provider.created.push(input);
+        return Promise.resolve({ externalEventId: 'evt-new', meetingUrl: 'https://meet/new' });
+      };
+      // A backend that does not echo the room on a move, and fails the co-host's once.
+      let failCoHost = true;
+      provider.updateEvent = (input) => {
+        provider.updated.push(input);
+        if (provider.removedOnCalendar.has(input.externalEventId)) {
+          return Promise.resolve({ externalEventId: input.externalEventId, meetingUrl: null, cancelled: true });
+        }
+        if (input.connectionRef === 'cal-dest-2' && failCoHost) {
+          failCoHost = false;
+          return Promise.reject(new Error('vendor 503'));
+        }
+        return Promise.resolve({ externalEventId: input.externalEventId, meetingUrl: null });
+      };
+
+      await expect((effects as unknown as Awaitable).moveEvent(uid)).rejects.toThrow('vendor 503');
+      // The new room is the only one stored: no reader can pick the dead link up.
+      expect(await roomsByDestination(uid)).toEqual({ [CAL_REF]: 'https://meet/new', 'cal-dest-2': null });
+      expect(await loadBookingMeetingUrl(db, uid)).toBe('https://meet/new');
+
+      // The retry: nothing is created again, and the co-host's copy gets the new room.
+      await (effects as unknown as Awaitable).moveEvent(uid);
+      expect(provider.created).toHaveLength(3);
+      const repair = provider.updated.at(-1)!;
+      expect(repair.connectionRef).toBe('cal-dest-2');
+      expect(repair.description).toBe(`${JOIN}: https://meet/new`);
+      expect(await roomsByDestination(uid)).toEqual({ [CAL_REF]: 'https://meet/new', 'cal-dest-2': 'https://meet/new' });
+
+      // The next move finds every row level and leaves the copy alone.
+      await (effects as unknown as Awaitable).moveEvent(uid);
+      expect('description' in provider.updated.at(-1)!).toBe(false);
     });
 
     it('eventBody joins the description and the room, and is null with neither', () => {
