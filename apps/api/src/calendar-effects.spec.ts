@@ -1035,26 +1035,32 @@ describe('CalendarEffects — booking lifecycle → CalendarProvider port (E4/B9
     expect(provider.created).toHaveLength(2);
   });
 
-  it('writing the organizer event again is recorded on the job, so a retry keeps the new room', async () => {
+  it('a retry after the organizer event was written again keeps its new room and adds no event', async () => {
     const provider = new RecordingCalendarProvider();
     const effects = new CalendarEffects(provider, db);
     const uid = await bookFirstSlot();
-    await db.run(
-      sql`UPDATE booking SET location_kind = 'conferencing' WHERE uid = ${uid}`,
-    );
+    await db.run(sql`UPDATE booking SET location_kind = 'conferencing' WHERE uid = ${uid}`);
     await (effects as unknown as Awaitable).writeEvent(uid);
     provider.removedOnCalendar.add('evt-1');
-    const jobId = await enqueueOutbox(db, { kind: 'calendar', action: 'reschedule', bookingUid: uid, now: 0 });
-    const job = { id: jobId, attempts: 0, mark: null };
+    provider.createEvent = (input) => {
+      provider.created.push(input);
+      return Promise.resolve({ externalEventId: 'evt-new', meetingUrl: 'https://meet/new' });
+    };
 
-    await (effects as unknown as Awaitable).moveEvent(uid, undefined, job);
+    await (effects as unknown as Awaitable).moveEvent(uid);
+    // The new id and its room landed together.
+    const rows = await db.all<{ meeting_url: string | null; external_event_id: string }>(
+      sql`SELECT br.meeting_url, br.external_event_id FROM booking_reference br JOIN booking b ON b.id = br.booking_id
+          WHERE b.uid = ${uid} AND br.type = 'calendar_event'`,
+    );
+    expect(rows).toEqual([{ meeting_url: 'https://meet/new', external_event_id: 'evt-new' }]);
 
-    const row = await db.get<{ payload: string | null }>(sql`SELECT payload FROM outbox WHERE id = ${jobId}`);
-    expect(JSON.parse(row!.payload!)).toMatchObject({ roomReplaced: true });
-    // The retry (mark read back) moves the new event in place and keeps the stored room.
-    await (effects as unknown as Awaitable).moveEvent(uid, undefined, { ...job, mark: JSON.parse(row!.payload!) });
-    expect(provider.updated.at(-1)!.externalEventId).toBe('evt-2');
+    // The retry (the job ran again): the new event moves in place, keeping its
+    // room (no new room asked for), and nothing is created a third time.
+    await (effects as unknown as Awaitable).moveEvent(uid);
     expect(provider.created).toHaveLength(2);
+    expect(provider.updated.at(-1)!.externalEventId).toBe('evt-new');
+    expect(provider.updated.at(-1)!.requestConferenceLink).toBe(false);
   });
 
   it("writing the organizer's event again replaces its dead room on every row, or clears it", async () => {

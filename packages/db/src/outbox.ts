@@ -296,13 +296,6 @@ export interface CalendarChangeMark {
   /** The reinvite has taken the guest off the event; a retry only puts them back. */
   guestRemoved?: boolean;
   reinvited?: boolean;
-  /**
-   * The move had to write the organizer's event again (deleted on the
-   * calendar), so its room changed: a retry keeps rewriting the co-hosts'
-   * copies with the new room (or none) even though the organizer's new event
-   * now moves in place.
-   */
-  roomReplaced?: boolean;
 }
 
 /**

@@ -1194,6 +1194,13 @@ export class EmailEffects {
     // link that arrived late. Placed after the toggle gates above so a silenced
     // row costs no query and no wait.
     if (n.uid) {
+      // A conferencing reschedule asks whether its move is still queued BEFORE
+      // reading the link: a move that replaces the room and lands between the
+      // two reads would otherwise leave this email holding the dead one.
+      const movePending =
+        kind === 'reschedule' &&
+        wantsConferencingLink(n.locationKind, n.location) &&
+        (await hasPendingCalendarJob(this.db, n.uid));
       n.meetingUrl = await loadBookingMeetingUrl(this.db, n.uid);
       // Wait only while a calendar write-out is genuinely still in flight. The
       // location kind alone is NOT enough: a bare fork (disabled provider) and a
@@ -1206,10 +1213,11 @@ export class EmailEffects {
       // have to write the organizer's event again (the host deleted it), which
       // replaces the room, and the stored link would then be dead.
       const stillWriting =
-        (!n.meetingUrl || kind === 'reschedule') &&
-        wantsConferencingLink(n.locationKind, n.location) &&
-        LINK_AWARE_KINDS.has(kind) &&
-        (await hasPendingCalendarJob(this.db, n.uid));
+        movePending ||
+        (!n.meetingUrl &&
+          wantsConferencingLink(n.locationKind, n.location) &&
+          LINK_AWARE_KINDS.has(kind) &&
+          (await hasPendingCalendarJob(this.db, n.uid)));
       if (stillWriting && attempts < CONFERENCING_LINK_WAIT_ATTEMPTS) {
         // Bounded: the worker backs this off on the normal schedule, and on the
         // attempt where the budget runs out we fall through and SEND ANYWAY.

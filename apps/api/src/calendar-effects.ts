@@ -112,6 +112,33 @@ export function eventBody(
 }
 
 /**
+ * Store an event written again in place of one deleted on its calendar: the
+ * new id on its reference and, with `allRows`, the organizer's new room (or
+ * none) on every calendar row of the booking. ONE statement, so a retry never
+ * sees the new id without the room it came with, on SQLite and Postgres alike.
+ */
+async function replaceBookingEvent(
+  db: Db,
+  bookingId: string,
+  referenceId: string,
+  next: { externalEventId: string; externalCalendarId: string | null; meetingUrl: string | null; allRows: boolean },
+): Promise<void> {
+  await db.run(
+    next.allRows
+      ? sql`UPDATE booking_reference
+            SET external_event_id = CASE WHEN id = ${referenceId} THEN ${next.externalEventId} ELSE external_event_id END,
+                external_calendar_id = CASE WHEN id = ${referenceId} THEN ${next.externalCalendarId} ELSE external_calendar_id END,
+                meeting_url = ${next.meetingUrl}
+            WHERE booking_id = ${bookingId} AND type = 'calendar_event'`
+      : sql`UPDATE booking_reference
+            SET external_event_id = ${next.externalEventId},
+                external_calendar_id = ${next.externalCalendarId},
+                meeting_url = ${next.meetingUrl}
+            WHERE id = ${referenceId}`,
+  );
+}
+
+/**
  * The one event whose calendar provider may notify the guest: the organizer's
  * own (the first of `destinations` on a calendar the organizer owns), else the
  * one written to the first destination, which mints the room. Every other
@@ -491,9 +518,7 @@ export class CalendarEffects {
     // Set once the organizer's event had to be written again: its room went
     // with the deleted event, so every row and every co-host copy follows the
     // new one (or none).
-    let roomReplaced = Boolean(job?.mark?.roomReplaced);
-    // A retry after the replacement: the new room (or none) is already stored.
-    if (roomReplaced) meetingUrl = storedUrl;
+    let roomReplaced = false;
     for (const ref of ordered) {
       // Identity, not position: if NO movable ref belongs to the organizer, none
       // is the organizer, and nobody re-mints — rather than promoting an
@@ -511,9 +536,12 @@ export class CalendarEffects {
         // leaves the event's body as it is); an emptied one is sent empty, to
         // clear it. A co-host's copy keeps its join line, with the room the
         // organizer's event has now.
-        // A co-host's copy is rewritten when the organizer's room changed, even
-        // without a template, so its join line never points at a dead room.
-        ...(ctx.description !== null || (roomReplaced && !isOrganizer)
+        // A co-host's copy on a booking with a room always gets its join line
+        // rewritten from the room stored now, template or not: after the
+        // organizer's event was written again (this run or an earlier attempt
+        // of it), that is what keeps the copy off the dead room. Same text
+        // when nothing changed, and co-host copies are written quietly.
+        ...(ctx.description !== null || (!isOrganizer && (wantsLink || Boolean(storedUrl) || roomReplaced))
           ? { description: eventBody(ctx, isOrganizer ? null : roomReplaced ? meetingUrl : (meetingUrl ?? storedUrl)) ?? '' }
           : {}),
         startUtc: ctx.startUtc,
@@ -550,21 +578,23 @@ export class CalendarEffects {
           timeZone: ctx.attendeeTimeZone,
           sendInvitations: notifies && sendInvitations,
         });
-        await fillBookingReference(this.db, ref.id, {
+        const replacesRoom = isOrganizer && (wantsLink || Boolean(storedUrl));
+        await replaceBookingEvent(this.db, ctx.bookingId, ref.id, {
           externalEventId: created.externalEventId,
           externalCalendarId: created.externalCalendarId ?? calendarId ?? null,
-          meetingUrl: isOrganizer ? (created.meetingUrl ?? null) : roomReplaced ? meetingUrl : ref.meetingUrl,
+          // The organizer's new room (or none) on every row, in the same
+          // statement as the new id: a retry never finds the new event beside
+          // the dead room. A co-host's replacement keeps the booking's room.
+          meetingUrl: replacesRoom ? (created.meetingUrl ?? null) : (roomReplaced ? meetingUrl : (storedUrl ?? null)),
+          allRows: replacesRoom,
         });
-        if (isOrganizer) {
+        if (replacesRoom) {
           meetingUrl = created.meetingUrl ?? null;
-          roomReplaced = wantsLink || Boolean(storedUrl);
-          if (roomReplaced) await this.recordRoomReplaced(ctx.bookingId, meetingUrl, inviteeEmailId, job);
+          roomReplaced = true;
         }
         continue;
       }
-      // A retry after the replacement keeps the room it stored unless this
-      // move volunteers a newer one; a plain move takes what the move says.
-      if (isOrganizer) meetingUrl = roomReplaced ? (updated.meetingUrl ?? meetingUrl) : (updated.meetingUrl ?? null);
+      if (isOrganizer) meetingUrl = updated.meetingUrl ?? null;
     }
     // Persist ONLY a non-null URL, and ONLY after every move landed — one
     // booking-wide UPDATE rather than per-ref inside the loop. A throw partway
@@ -573,36 +603,6 @@ export class CalendarEffects {
     // one. A backend that keeps the same room and simply does not echo it must
     // never blank a good stored link.
     if (meetingUrl) await setBookingReferenceMeetingUrl(this.db, ctx.bookingId, meetingUrl);
-  }
-
-  /**
-   * The organizer's event was written again, so its room changed. Stored at
-   * once, before any co-host copy is touched: the new room (or none, clearing
-   * the dead link) on every row, and on the job's own mark, so a retry after a
-   * co-host failure still rewrites the copies left with the old room.
-   */
-  private async recordRoomReplaced(
-    bookingId: string,
-    meetingUrl: string | null,
-    inviteeEmailId: string | undefined,
-    job: CalendarJobRow | undefined,
-  ): Promise<void> {
-    await this.db.run(
-      sql`UPDATE booking_reference SET meeting_url = ${meetingUrl}
-          WHERE booking_id = ${bookingId} AND type = 'calendar_event'`,
-    );
-    if (!job) return;
-    // Read back what the row holds now: an earlier step this run may have
-    // marked it (providerMuted) after the claim this job carries.
-    const row = await this.db.get<{ payload: string | null }>(sql`SELECT payload FROM outbox WHERE id = ${job.id} LIMIT 1`);
-    let current: CalendarChangeMark | null = null;
-    try {
-      current = row?.payload ? (JSON.parse(row.payload) as CalendarChangeMark) : null;
-    } catch {
-      current = null;
-    }
-    const base: CalendarChangeMark = current ?? job.mark ?? { inviteeEmailId: inviteeEmailId ?? '' };
-    await writeCalendarChangeMark(this.db, job.id, { ...base, roomReplaced: true });
   }
 
   /**
