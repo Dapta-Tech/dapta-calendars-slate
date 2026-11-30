@@ -264,6 +264,15 @@ export interface CalendarWire {
   getEvent?(input: EventLookupInput): WireRequest;
   /** Optional, with `getEvent`: 'cancelled' when the event was deleted on the calendar, else 'active'. */
   parseEventState?(raw: unknown): 'active' | 'cancelled';
+  /**
+   * Optional, with `getEvent`: whether a 404 on the lookup means the event was
+   * deleted. Absent or true: it does (the generic contract). False for a
+   * calendar where a 404 can also mean the calendar itself is out of reach
+   * (Google answers 404 for a calendar the connection can no longer see, and
+   * says a deleted event with `status: 'cancelled'` or 410): the lookup then
+   * answers "cannot tell", never "deleted". A 410 always means deleted.
+   */
+  missingEventIsDeleted?(input: EventLookupInput): boolean;
   /** Optional: read other people's busy times through the host's connection. */
   listAttendeeBusy?(input: AttendeeBusyInput): WireRequest;
   /** Optional, with `listAttendeeBusy`: every email asked for, busy or unknown (never free when unknown). */
@@ -548,8 +557,9 @@ export class ExternalCalendarProvider implements CalendarProvider {
 
   /**
    * Whether an event this service wrote is still on its calendar. Null when
-   * the wire cannot look one up. A 404/410 is the clearest "deleted"; any other
-   * failure throws, and the caller treats it as unknown.
+   * the wire cannot look one up. A 404/410 is the clearest "deleted", unless
+   * the wire says a 404 is not (`missingEventIsDeleted`): then a 404 is
+   * "cannot tell". Any other failure throws, and the caller treats it as unknown.
    */
   async eventExists(input: EventLookupInput): Promise<boolean | null> {
     const wire = this.wire;
@@ -560,8 +570,10 @@ export class ExternalCalendarProvider implements CalendarProvider {
     try {
       return wire.parseEventState(await this.send('getEvent', wire.getEvent(input))) !== 'cancelled';
     } catch (err) {
-      if (isGone(err)) return false;
-      throw err;
+      if (!isGone(err)) throw err;
+      // The calendar may be what is missing, not the event: never "deleted".
+      if ((err as CalendarHttpError).status === 404 && wire.missingEventIsDeleted?.(input) === false) return null;
+      return false;
     }
   }
 

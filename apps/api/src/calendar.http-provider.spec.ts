@@ -191,6 +191,23 @@ describe('ExternalCalendarProvider (generic HTTP adapter)', () => {
       ).rejects.toBeInstanceOf(CalendarHttpError);
     });
 
+    it('a lookup 404 is "cannot tell" when the wire says the calendar itself may be what is missing; a 410 is still deleted', async () => {
+      const lookup = { connectionRef: 'conn-A', externalEventId: 'ext-9' };
+      const wire = () => {
+        const w = new GenericRestWire(genericBackendFeatures('event-lookup'));
+        return Object.assign(w, { missingEventIsDeleted: () => false });
+      };
+      const missing = makeProvider([{ status: 404, text: 'not found' }], { wire: wire() });
+      await expect(missing.provider.eventExists(lookup)).resolves.toBeNull();
+      const gone = makeProvider([{ status: 410, text: 'gone' }], { wire: wire() });
+      await expect(gone.provider.eventExists(lookup)).resolves.toBe(false);
+      // The generic contract, unchanged: a 404 means deleted.
+      const generic = makeProvider([{ status: 404, text: 'not found' }], {
+        wire: new GenericRestWire(genericBackendFeatures('event-lookup')),
+      });
+      await expect(generic.provider.eventExists(lookup)).resolves.toBe(false);
+    });
+
     it('a generic backend is never asked to look an event up unless the deployment says it can', async () => {
       const lookup = { connectionRef: 'conn-A', externalEventId: 'ext-9' };
       const off = makeProvider([{ status: 404, text: 'no such route' }], { wire: new GenericRestWire(genericBackendFeatures('')) });
