@@ -112,6 +112,39 @@ export function eventBody(
 }
 
 /**
+ * Store an event written again in place of one deleted on its calendar: the
+ * new id on its reference and, with `allRows` (the organizer's event), its new
+ * room (or none) on that row, with the room CLEARED on every co-host row. ONE
+ * statement, so a retry never sees the new id without the room it came with,
+ * on SQLite and Postgres alike.
+ *
+ * The cleared co-host rows are the record that their copies still carry the
+ * dead room: `moveEvent` rewrites the join line of a copy whose row does not
+ * hold the booking's room, and puts the room back on every row once all of
+ * them landed. No reader can pick the dead link up meanwhile (they all take
+ * the first room that is set), and a move that replaced nothing finds every
+ * row level and leaves the co-hosts' copies, and their own notes, alone.
+ */
+async function replaceBookingEvent(
+  db: Db,
+  bookingId: string,
+  referenceId: string,
+  next: { externalEventId: string; externalCalendarId: string | null; meetingUrl: string | null; allRows: boolean },
+): Promise<void> {
+  if (!next.allRows) {
+    await fillBookingReference(db, referenceId, next);
+    return;
+  }
+  await db.run(
+    sql`UPDATE booking_reference
+            SET external_event_id = CASE WHEN id = ${referenceId} THEN ${next.externalEventId} ELSE external_event_id END,
+                external_calendar_id = CASE WHEN id = ${referenceId} THEN ${next.externalCalendarId} ELSE external_calendar_id END,
+                meeting_url = CASE WHEN id = ${referenceId} THEN ${next.meetingUrl} ELSE NULL END
+            WHERE booking_id = ${bookingId} AND type = 'calendar_event'`
+  );
+}
+
+/**
  * The one event whose calendar provider may notify the guest: the organizer's
  * own (the first of `destinations` on a calendar the organizer owns), else the
  * one written to the first destination, which mints the room. Every other
@@ -488,25 +521,45 @@ export class CalendarEffects {
     const sendInvitations = await this.providerInvites(ctx, inviteeEmailId, { job });
     const inviting = invitingDestination(ctx, ordered.map((r) => r.destination));
     let meetingUrl: string | null = null;
+    // Set once the organizer's event had to be written again: its room went
+    // with the deleted event, so every row and every co-host copy follows the
+    // new one (or none).
+    let roomReplaced = false;
+    // Set when a co-host's copy was found behind the booking's room (below).
+    let repaired = false;
     for (const ref of ordered) {
       // Identity, not position: if NO movable ref belongs to the organizer, none
       // is the organizer, and nobody re-mints — rather than promoting an
       // arbitrary co-host and minting a second room behind the invitee's back.
       const isOrganizer = ref.destination === organizerRef;
       const notifies = (ref.destination ?? ctx.destinationRefs[0] ?? null) === inviting;
+      const connectionRef = ref.destination ?? ctx.destinationRefs[0] ?? '';
+      const calendarId = ref.externalCalendarId ?? ctx.destinationCalendarIds[connectionRef];
+      // A co-host's row that does not hold the booking's room: an earlier
+      // attempt of this move wrote the organizer's event again and stopped
+      // before this copy (`replaceBookingEvent` cleared the row), so the copy
+      // still shows the dead room. Rows are level on every other move.
+      const stale = !isOrganizer && Boolean(storedUrl) && ref.meetingUrl !== storedUrl;
+      if (stale) repaired = true;
       const updated = await this.calendar.updateEvent({
-        connectionRef: ref.destination ?? ctx.destinationRefs[0] ?? '',
-        calendarId:
-          ref.externalCalendarId ??
-          ctx.destinationCalendarIds[ref.destination ?? ctx.destinationRefs[0] ?? ''],
+        connectionRef,
+        calendarId,
         externalEventId: ref.externalEventId!,
         title: ctx.title,
         // Only a booking whose body came from a template sends one (absent
         // leaves the event's body as it is); an emptied one is sent empty, to
         // clear it. A co-host's copy keeps its join line, with the room the
         // organizer's event has now.
-        ...(ctx.description !== null
-          ? { description: eventBody(ctx, isOrganizer ? null : (meetingUrl ?? storedUrl)) ?? '' }
+        // Without a template a co-host's copy is rewritten ONLY when its join
+        // line is out of date: the organizer's event was written again in
+        // this run (`roomReplaced`) or in an earlier attempt of it (`stale`),
+        // or this move gave the booking a room it did not have stored (the
+        // first one, or another one). An ordinary move sends no body, so what
+        // a co-host wrote on their own copy stays. Co-host copies are written
+        // quietly.
+        ...(ctx.description !== null ||
+        (!isOrganizer && (roomReplaced || stale || (meetingUrl !== null && meetingUrl !== storedUrl)))
+          ? { description: eventBody(ctx, isOrganizer ? null : roomReplaced ? meetingUrl : (meetingUrl ?? storedUrl)) ?? '' }
           : {}),
         startUtc: ctx.startUtc,
         endUtc: ctx.endUtc,
@@ -515,7 +568,50 @@ export class CalendarEffects {
         requestConferenceLink: wantsLink && isOrganizer && !storedUrl,
         timeZone: ctx.attendeeTimeZone,
         sendInvitations: notifies && sendInvitations,
+        // This caller can recover from a deleted event (below): ask the backend
+        // to say so rather than fail.
+        reportDeleted: true,
       });
+      if (updated.cancelled) {
+        // The host deleted this event on their calendar, and the provider kept
+        // it deleted through the move (Google answers success with the event
+        // still cancelled). The booking was moved on purpose and is still on,
+        // so write the event again at the new time, and keep the new id so the
+        // next move or cancel reaches it. Stored right after the create: a
+        // retry then moves the new event instead of writing a second one.
+        this.log.warn(`event of ${uid} was deleted on the calendar; writing it again at the new time`);
+        const created = await this.calendar.createEvent({
+          connectionRef,
+          calendarId,
+          title: ctx.title,
+          startUtc: ctx.startUtc,
+          endUtc: ctx.endUtc,
+          attendeeEmails: attendeesFor(ctx, connectionRef),
+          organizerEmail: ctx.organizerEmail,
+          description: eventBody(ctx, isOrganizer ? null : roomReplaced ? meetingUrl : (meetingUrl ?? storedUrl)),
+          // The deleted event took its room with it: the organizer's new event
+          // asks for a fresh one, which then reaches every row below.
+          requestConferenceLink: wantsLink && isOrganizer,
+          timeZone: ctx.attendeeTimeZone,
+          sendInvitations: notifies && sendInvitations,
+        });
+        const replacesRoom = isOrganizer && (wantsLink || Boolean(storedUrl));
+        await replaceBookingEvent(this.db, ctx.bookingId, ref.id, {
+          externalEventId: created.externalEventId,
+          externalCalendarId: created.externalCalendarId ?? calendarId ?? null,
+          // The organizer's new room (or none) on its row and the dead one off
+          // every co-host row, in the same statement as the new id: a retry
+          // never finds the new event beside the dead room, and knows which
+          // copies still show it. A co-host's replacement keeps the booking's room.
+          meetingUrl: replacesRoom ? (created.meetingUrl ?? null) : (roomReplaced ? meetingUrl : (storedUrl ?? null)),
+          allRows: replacesRoom,
+        });
+        if (replacesRoom) {
+          meetingUrl = created.meetingUrl ?? null;
+          roomReplaced = true;
+        }
+        continue;
+      }
       if (isOrganizer) meetingUrl = updated.meetingUrl ?? null;
     }
     // Persist ONLY a non-null URL, and ONLY after every move landed — one
@@ -524,7 +620,12 @@ export class CalendarEffects {
     // old, and the email, the manage page and /v1 could each read a different
     // one. A backend that keeps the same room and simply does not echo it must
     // never blank a good stored link.
-    if (meetingUrl) await setBookingReferenceMeetingUrl(this.db, ctx.bookingId, meetingUrl);
+    //
+    // After a repair the room goes back on every row even when the backend did
+    // not echo it: that is what marks the co-hosts' copies as up to date, so
+    // the next move leaves them alone.
+    const settled = meetingUrl ?? (repaired ? storedUrl : null);
+    if (settled) await setBookingReferenceMeetingUrl(this.db, ctx.bookingId, settled);
   }
 
   /**
@@ -778,7 +879,13 @@ export class CalendarEffects {
         timeZone: series.anchor.timeZone,
         sendInvitations: true,
         recurrence: await this.recurrenceOf(series),
+        // A 404/410 comes back as cancelled and is skipped below, not retried to failure.
+        reportDeleted: true,
       });
+      if (updated.cancelled) {
+        // Accepted but still deleted (Google): recorded as such, never as done.
+        throw new OutboxSkipError(`series ${series.id} not updated: its event was deleted on the calendar`);
+      }
       if (updated.meetingUrl) await setSeriesMeetingUrl(this.db, series.id, updated.meetingUrl);
     }
   }
@@ -806,7 +913,7 @@ export class CalendarEffects {
       if (b?.status !== 'accepted') throw new OutboxSkipError(`calendar move for ${uid} skipped: the date is ${b?.status ?? 'gone'}`);
       this.requireRecurrence(series.calendarDestination);
       const ctx = await this.seriesContext(series);
-      await this.calendar.updateEvent({
+      const moved = await this.calendar.updateEvent({
         connectionRef: series.calendarDestination,
         calendarId: series.calendarCalendarId ?? ctx.calendarId,
         externalEventId: series.calendarEventId,
@@ -819,6 +926,9 @@ export class CalendarEffects {
         timeZone: series.anchor.timeZone,
         sendInvitations: true,
       });
+      if (moved.cancelled) {
+        throw new OutboxSkipError(`calendar move for ${uid} skipped: the series' event was deleted on the calendar`);
+      }
     }
   }
 
@@ -979,6 +1089,8 @@ export class CalendarEffects {
       return;
     }
     const event = {
+      // A deleted event comes back as cancelled (skipped below), on any backend.
+      reportDeleted: true,
       connectionRef: destination,
       calendarId: target.externalCalendarId ?? ctx.destinationCalendarIds[destination],
       externalEventId: target.externalEventId!,
@@ -992,12 +1104,17 @@ export class CalendarEffects {
     // again, and putting back a guest who is already on changes nothing, so
     // the provider never invites them twice.
     let mark = change.mark;
+    // An event deleted on the calendar invites nobody: say so, never record a
+    // reinvite that did not happen.
+    const deleted = (): never => {
+      throw new OutboxSkipError(`cannot re-invite the guest of ${uid}: the event was deleted on the calendar`);
+    };
     if (!mark.guestRemoved) {
-      await this.calendar.updateEvent({ ...event, attendeeEmails: withoutGuest, sendInvitations: false });
+      if ((await this.calendar.updateEvent({ ...event, attendeeEmails: withoutGuest, sendInvitations: false })).cancelled) deleted();
       mark = { ...mark, guestRemoved: true };
       await writeCalendarChangeMark(this.db, change.id, mark);
     }
-    await this.calendar.updateEvent({ ...event, attendeeEmails: attendees, sendInvitations: true });
+    if ((await this.calendar.updateEvent({ ...event, attendeeEmails: attendees, sendInvitations: true })).cancelled) deleted();
     await writeCalendarChangeMark(this.db, change.id, { ...mark, reinvited: true });
     this.log.log(`the provider invited the guest of ${uid}: the invitee email ${inviteeEmailId} was never sent`);
   }
