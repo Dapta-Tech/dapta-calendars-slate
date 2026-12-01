@@ -24,6 +24,7 @@ import type {
   CreateEventInput,
   CreatedEvent,
   DeleteEventInput,
+  EventLookupInput,
   ListBusyInput,
   UpdateEventInput,
 } from '@slate/calendar';
@@ -255,6 +256,23 @@ export interface CalendarWire {
    * which the contract has always had (`BASIC_CALENDAR_FEATURES`).
    */
   features?(connectionRef: string): Partial<CalendarFeatures>;
+  /**
+   * Optional: look one written event up on its calendar. With `parseEventState`
+   * it answers whether the event is still there; a backend without it cannot
+   * tell, and callers then go on as if it were.
+   */
+  getEvent?(input: EventLookupInput): WireRequest;
+  /** Optional, with `getEvent`: 'cancelled' when the event was deleted on the calendar, else 'active'. */
+  parseEventState?(raw: unknown): 'active' | 'cancelled';
+  /**
+   * Optional, with `getEvent`: whether a 404 on the lookup means the event was
+   * deleted. Absent or true: it does (the generic contract). False for a
+   * calendar where a 404 can also mean the calendar itself is out of reach
+   * (Google answers 404 for a calendar the connection can no longer see, and
+   * says a deleted event with `status: 'cancelled'` or 410): the lookup then
+   * answers "cannot tell", never "deleted". A 410 always means deleted.
+   */
+  missingEventIsDeleted?(input: EventLookupInput): boolean;
   /** Optional: read other people's busy times through the host's connection. */
   listAttendeeBusy?(input: AttendeeBusyInput): WireRequest;
   /** Optional, with `listAttendeeBusy`: every email asked for, busy or unknown (never free when unknown). */
@@ -301,6 +319,11 @@ function retryAfterMs(res: Response): number | null {
   if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
   const at = Date.parse(raw);
   return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+
+/** A backend answer that says the event no longer exists. */
+function isGone(err: unknown): boolean {
+  return err instanceof CalendarHttpError && (err.status === 404 || err.status === 410);
 }
 
 /** Thrown on any non-2xx backend response so the outbox worker retries. */
@@ -516,9 +539,42 @@ export class ExternalCalendarProvider implements CalendarProvider {
   }
 
   async updateEvent(input: UpdateEventInput): Promise<CreatedEvent> {
-    const run = this.wire.run?.updateEvent;
-    if (run) return run.call(this.wire.run, input, (req) => this.send('updateEvent', req));
-    return this.wire.parseEvent(await this.send('updateEvent', this.wire.updateEvent(input)));
+    try {
+      const run = this.wire.run?.updateEvent;
+      if (run) return await run.call(this.wire.run, input, (req) => this.send('updateEvent', req));
+      return this.wire.parseEvent(await this.send('updateEvent', this.wire.updateEvent(input)));
+    } catch (err) {
+      // The event is gone from the calendar (deleted there by hand). Only a
+      // caller that asked (`reportDeleted`, a move that writes it again) gets
+      // that as an answer; Google says 410, others 404. A missing occurrence of
+      // a series is never a deleted booking, so it still throws.
+      if (input.reportDeleted && isGone(err) && !input.occurrenceStartUtc) {
+        return { externalEventId: input.externalEventId, meetingUrl: null, cancelled: true };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Whether an event this service wrote is still on its calendar. Null when
+   * the wire cannot look one up. A 404/410 is the clearest "deleted", unless
+   * the wire says a 404 is not (`missingEventIsDeleted`): then a 404 is
+   * "cannot tell". Any other failure throws, and the caller treats it as unknown.
+   */
+  async eventExists(input: EventLookupInput): Promise<boolean | null> {
+    const wire = this.wire;
+    if (!wire.getEvent || !wire.parseEventState) return null;
+    // A backend that says it has no lookup route is never asked: its 404
+    // would read as "deleted" and silence reminders of live meetings.
+    if (wire.features?.(input.connectionRef).eventLookup === false) return null;
+    try {
+      return wire.parseEventState(await this.send('getEvent', wire.getEvent(input))) !== 'cancelled';
+    } catch (err) {
+      if (!isGone(err)) throw err;
+      // The calendar may be what is missing, not the event: never "deleted".
+      if ((err as CalendarHttpError).status === 404 && wire.missingEventIsDeleted?.(input) === false) return null;
+      return false;
+    }
   }
 
   /** What the wire declares for this connection (`calendarFeatures` fills in the rest). */
@@ -643,12 +699,29 @@ export class ExternalCalendarProvider implements CalendarProvider {
         signal: controller.signal,
       });
     } catch (err) {
+      clearTimeout(timer);
       const detail = err instanceof Error ? err.message : String(err);
       throw new CalendarHttpError(0, op, detail);
+    }
+    // The deadline covers the body too: a backend that sends headers and then
+    // stalls must not hold a worker slot (the email lane looks events up).
+    let text: string;
+    try {
+      // Raced against the same deadline: not every body stream honours the
+      // abort signal once headers are in.
+      text = await Promise.race([
+        res.text(),
+        new Promise<never>((_, reject) => {
+          if (controller.signal.aborted) reject(new Error('timed out'));
+          controller.signal.addEventListener('abort', () => reject(new Error('timed out')), { once: true });
+        }),
+      ]);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new CalendarHttpError(0, op, `body read failed: ${detail}`);
     } finally {
       clearTimeout(timer);
     }
-    const text = await res.text();
     if (!res.ok) throw new CalendarHttpError(res.status, op, text.slice(0, 500), retryAfterMs(res));
     if (!text) return null;
     try {
