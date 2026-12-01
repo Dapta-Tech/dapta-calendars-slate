@@ -139,14 +139,24 @@ async function replaceBookingEvent(
     await fillBookingReference(db, referenceId, next);
     return;
   }
-  await db.run(
-    sql`UPDATE booking_reference
-            SET external_event_id = CASE WHEN id = ${referenceId} THEN ${next.externalEventId} ELSE external_event_id END,
-                external_calendar_id = CASE WHEN id = ${referenceId} THEN ${next.externalCalendarId} ELSE external_calendar_id END,
-                meeting_url = CASE WHEN id = ${referenceId} THEN ${next.meetingUrl} ELSE NULL END
-            WHERE booking_id = (SELECT booking_id FROM booking_reference WHERE id = ${referenceId})
-              AND type = 'calendar_event'`
-  );
+  // Read committed (Postgres): a statement that started before that reschedule
+  // committed still looks for the old booking and can match no row. So the
+  // write is checked, and run once more on a fresh snapshot when it did not land.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await db.run(
+      sql`UPDATE booking_reference
+              SET external_event_id = CASE WHEN id = ${referenceId} THEN ${next.externalEventId} ELSE external_event_id END,
+                  external_calendar_id = CASE WHEN id = ${referenceId} THEN ${next.externalCalendarId} ELSE external_calendar_id END,
+                  meeting_url = CASE WHEN id = ${referenceId} THEN ${next.meetingUrl} ELSE NULL END
+              WHERE booking_id = (SELECT booking_id FROM booking_reference WHERE id = ${referenceId})
+                AND type = 'calendar_event'`
+    );
+    const row = await db.get<{ external_event_id: string | null }>(
+      sql`SELECT external_event_id FROM booking_reference WHERE id = ${referenceId}`,
+    );
+    if (!row || row.external_event_id === next.externalEventId) return;
+  }
+  throw new Error(`the event written again for reference ${referenceId} could not be stored`);
 }
 
 /**

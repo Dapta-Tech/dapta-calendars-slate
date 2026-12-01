@@ -1091,6 +1091,39 @@ describe('CalendarEffects — booking lifecycle → CalendarProvider port (E4/B9
     expect(rows).toEqual([{ meeting_url: 'https://meet/new', external_event_id: 'evt-new' }]);
   });
 
+  it('the event written again is stored on a second try when the first write matched no row', async () => {
+    const provider = new RecordingCalendarProvider();
+    const effects = new CalendarEffects(provider, db);
+    const uid = await bookFirstSlot();
+    await db.run(sql`UPDATE booking SET location_kind = 'conferencing' WHERE uid = ${uid}`);
+    await (effects as unknown as Awaitable).writeEvent(uid);
+    provider.removedOnCalendar.add('evt-1');
+    // The first write after the create lands on nothing (on Postgres: its
+    // snapshot predates a reschedule that moved the rows).
+    const run = db.run.bind(db);
+    let drop = false;
+    provider.createEvent = (input) => {
+      provider.created.push(input);
+      drop = true;
+      return Promise.resolve({ externalEventId: 'evt-new', meetingUrl: 'https://meet/new' });
+    };
+    db.run = ((query: Parameters<typeof run>[0]) => {
+      if (!drop) return run(query);
+      drop = false;
+      return Promise.resolve();
+    }) as typeof db.run;
+    try {
+      await (effects as unknown as Awaitable).moveEvent(uid);
+    } finally {
+      db.run = run;
+    }
+    const rows = await db.all<{ meeting_url: string | null; external_event_id: string }>(
+      sql`SELECT br.meeting_url, br.external_event_id FROM booking_reference br JOIN booking b ON b.id = br.booking_id
+          WHERE b.uid = ${uid} AND br.type = 'calendar_event'`,
+    );
+    expect(rows).toEqual([{ meeting_url: 'https://meet/new', external_event_id: 'evt-new' }]);
+  });
+
   it("writing the organizer's event again replaces its dead room on every row, or clears it", async () => {
     const provider = new RecordingCalendarProvider();
     const effects = new CalendarEffects(provider, db);
