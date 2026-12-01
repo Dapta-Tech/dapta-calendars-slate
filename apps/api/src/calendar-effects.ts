@@ -124,10 +124,14 @@ export function eventBody(
  * them landed. No reader can pick the dead link up meanwhile (they all take
  * the first room that is set), and a move that replaced nothing finds every
  * row level and leaves the co-hosts' copies, and their own notes, alone.
+ *
+ * The rows are found through the reference, not through the booking the job
+ * loaded: a v2 reschedule can hand the references to a successor booking
+ * while the create is in flight, and the new id must still land on its row
+ * (or the next job would see the deleted id and write a third event).
  */
 async function replaceBookingEvent(
   db: Db,
-  bookingId: string,
   referenceId: string,
   next: { externalEventId: string; externalCalendarId: string | null; meetingUrl: string | null; allRows: boolean },
 ): Promise<void> {
@@ -135,13 +139,24 @@ async function replaceBookingEvent(
     await fillBookingReference(db, referenceId, next);
     return;
   }
-  await db.run(
-    sql`UPDATE booking_reference
-            SET external_event_id = CASE WHEN id = ${referenceId} THEN ${next.externalEventId} ELSE external_event_id END,
-                external_calendar_id = CASE WHEN id = ${referenceId} THEN ${next.externalCalendarId} ELSE external_calendar_id END,
-                meeting_url = CASE WHEN id = ${referenceId} THEN ${next.meetingUrl} ELSE NULL END
-            WHERE booking_id = ${bookingId} AND type = 'calendar_event'`
-  );
+  // Read committed (Postgres): a statement that started before that reschedule
+  // committed still looks for the old booking and can match no row. So the
+  // write is checked, and run once more on a fresh snapshot when it did not land.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await db.run(
+      sql`UPDATE booking_reference
+              SET external_event_id = CASE WHEN id = ${referenceId} THEN ${next.externalEventId} ELSE external_event_id END,
+                  external_calendar_id = CASE WHEN id = ${referenceId} THEN ${next.externalCalendarId} ELSE external_calendar_id END,
+                  meeting_url = CASE WHEN id = ${referenceId} THEN ${next.meetingUrl} ELSE NULL END
+              WHERE booking_id = (SELECT booking_id FROM booking_reference WHERE id = ${referenceId})
+                AND type = 'calendar_event'`
+    );
+    const row = await db.get<{ external_event_id: string | null }>(
+      sql`SELECT external_event_id FROM booking_reference WHERE id = ${referenceId}`,
+    );
+    if (!row || row.external_event_id === next.externalEventId) return;
+  }
+  throw new Error(`the event written again for reference ${referenceId} could not be stored`);
 }
 
 /**
@@ -596,7 +611,7 @@ export class CalendarEffects {
           sendInvitations: notifies && sendInvitations,
         });
         const replacesRoom = isOrganizer && (wantsLink || Boolean(storedUrl));
-        await replaceBookingEvent(this.db, ctx.bookingId, ref.id, {
+        await replaceBookingEvent(this.db, ref.id, {
           externalEventId: created.externalEventId,
           externalCalendarId: created.externalCalendarId ?? calendarId ?? null,
           // The organizer's new room (or none) on its row and the dead one off
