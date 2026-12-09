@@ -16,7 +16,7 @@ import {
   Req,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import type { Db } from '@slate/db';
 import {
   addAttendeeToBooking,
@@ -27,13 +27,14 @@ import {
   getMemberById,
   listBookings,
   resolveBooking,
+  scopedIdempotencyKey,
   sql,
 } from '@slate/db';
-import { availabilityQuerySchema, type ApiScope } from '@slate/types';
+import { attendeeSchema, availabilityQuerySchema, teamAvailabilityQuerySchema, type ApiScope } from '@slate/types';
 import { BookingService } from './booking.service';
 import { parseBookingsListQuery } from './bookings-list-query';
 import { AuthService, type ReqLike } from './auth.service';
-import { unwrap } from './http';
+import { isServiceError, unwrap } from './http';
 import { DB } from './tokens';
 
 /**
@@ -73,6 +74,25 @@ async function rejectInvalidInput<T>(call: Promise<T>): Promise<T> {
   }
 }
 
+/** A personal event type, addressed by its host's handle. */
+type PersonalTarget = { kind: 'personal'; handle: string; slug: string; etId: string };
+/** A team event type, addressed by its team's slug; the team path picks the host. */
+type TeamTarget = { kind: 'team'; teamSlug: string; slug: string; etId: string };
+type MachineTarget = PersonalTarget | TeamTarget;
+
+/** The attendees of a team booking, checked as the personal path checks its one `attendee`. */
+const machineAttendeesSchema = z.object({ attendees: z.array(attendeeSchema).min(1) });
+
+/** `POST /v1/machine/bookings` body. */
+type MachineBookingBody = {
+  eventTypeId?: string;
+  handle?: string;
+  slug?: string;
+  startUtc: string;
+  attendees: Array<{ name: string; email: string; timeZone: string; notes?: string; phone?: string }>;
+  answers?: Record<string, unknown>;
+};
+
 /**
  * Agent / machine surface — API-key authenticated. Deliberately distinct from
  * the host surface (path-split): bookings use `attendees[]` (plural) and lists
@@ -106,20 +126,34 @@ export class MachineController {
   }
 
   /**
-   * R12 addressing compat: map an `eventTypeId` (how the Dapta call-worker
-   * agents are configured) to the `{handle, slug}` the booking engine addresses
-   * by. Account-scoped (an id in another account resolves to null); team event
-   * types have no member handle and aren't addressable this way.
+   * R12 addressing compat: map an `eventTypeId` (how agents are configured) to
+   * what the booking engine addresses by. A personal event type resolves to its
+   * host's `{handle, slug}`; a team event type (no member, a `team_id`) resolves
+   * to its team's `{teamSlug, slug}`, so availability and booking run through
+   * the team path and its host selection (round-robin, fixed hosts, collective).
+   * Account-scoped: an id in another account, or a team that is not in it,
+   * resolves to null.
    */
-  private async resolveByEventTypeId(
-    accountId: string,
-    eventTypeId: string,
-  ): Promise<{ handle: string; slug: string; etId: string } | null> {
+  private async resolveByEventTypeId(accountId: string, eventTypeId: string): Promise<MachineTarget | null> {
     const et = await getEventTypeRowById(this.db, eventTypeId);
-    if (!et || et.account_id !== accountId || !et.member_id) return null;
+    if (!et || et.account_id !== accountId) return null;
+    if (et.team_id) {
+      const team = await this.db.get<{ slug: string }>(
+        sql`SELECT slug FROM team WHERE id = ${et.team_id} AND account_id = ${accountId} LIMIT 1`,
+      );
+      if (!team) return null;
+      return { kind: 'team', teamSlug: team.slug, slug: et.slug, etId: et.id };
+    }
+    if (!et.member_id) return null;
     const member = await getMemberById(this.db, et.member_id);
     if (!member?.handle) return null;
-    return { handle: member.handle, slug: et.slug, etId: et.id };
+    return { kind: 'personal', handle: member.handle, slug: et.slug, etId: et.id };
+  }
+
+  /** The host a team booking was assigned to, as the agent tells the invitee. */
+  private async hostOf(memberId: string): Promise<{ memberId: string; name: string | null }> {
+    const member = await getMemberById(this.db, memberId);
+    return { memberId, name: member?.display_name ?? null };
   }
 
   @Get('availability')
@@ -135,6 +169,8 @@ export class MachineController {
     if (q.eventTypeId) {
       const r = await this.resolveByEventTypeId(principal.accountId, q.eventTypeId);
       if (!r) throw new NotFoundException({ error: 'NOT_FOUND', message: 'Not found.' });
+      this.auth.assertEventTypeAllowed(principal, r.etId);
+      if (r.kind === 'team') return this.teamAvailability(code, r, q);
       handle = r.handle;
       slug = r.slug;
       etId = r.etId;
@@ -154,19 +190,31 @@ export class MachineController {
     return r;
   }
 
+  /**
+   * A team event type's open times: the union across its hosts, the same answer
+   * the public team page shows. Input is checked here for the reason the
+   * personal path checks it above: a refused window is the caller's 400, and
+   * the service's own parse of it would surface as a 500.
+   */
+  private async teamAvailability(code: string, target: TeamTarget, q: Record<string, string>) {
+    const checked = teamAvailabilityQuerySchema.safeParse({
+      slug: target.slug,
+      from: q.from,
+      to: q.to,
+      timeZone: q.timeZone,
+    });
+    if (!checked.success) throw invalidInput(checked.error);
+    const r = await this.svc.teamAvailability(code, target.teamSlug, target.slug, q.from, q.to, q.timeZone);
+    if (!r) throw new NotFoundException({ error: 'NOT_FOUND', message: 'Not found.' });
+    return r;
+  }
+
   @Post('bookings')
   @HttpCode(201)
   async book(
     @Req() req: ReqLike,
     @Headers('idempotency-key') idempotencyKey: string | undefined,
-    @Body() body: {
-      eventTypeId?: string;
-      handle?: string;
-      slug?: string;
-      startUtc: string;
-      attendees: Array<{ name: string; email: string; timeZone: string; notes?: string; phone?: string }>;
-      answers?: Record<string, unknown>;
-    },
+    @Body() body: MachineBookingBody,
   ) {
     const principal = await this.auth.resolveMachine(req, 'bookings:write');
     const code = await this.accountCode(principal.accountId);
@@ -179,6 +227,8 @@ export class MachineController {
     if (body.eventTypeId) {
       const r = await this.resolveByEventTypeId(principal.accountId, body.eventTypeId);
       if (!r) throw new NotFoundException({ error: 'NOT_FOUND', message: 'Not found.' });
+      this.auth.assertEventTypeAllowed(principal, r.etId);
+      if (r.kind === 'team') return this.teamBook(principal.accountId, code, r, body, idempotencyKey);
       handle = r.handle;
       slug = r.slug;
       etId = r.etId;
@@ -223,6 +273,98 @@ export class MachineController {
       startUtc: result.startUtc,
       endUtc: result.endUtc,
       attendees: [result.attendee],
+    };
+  }
+
+  /**
+   * Book a team event type: the team path picks the host (round-robin, fixed
+   * hosts, collective) and re-checks each candidate's calendar fresh. Answered
+   * in the same machine envelope as a personal booking, plus `host`: the
+   * assigned member, so an agent can tell the invitee who they will meet.
+   */
+  private async teamBook(
+    accountId: string,
+    code: string,
+    target: TeamTarget,
+    body: MachineBookingBody,
+    idempotencyKey: string | undefined,
+  ) {
+    // The team write path does not validate attendees itself (the public team
+    // route relies on the page's form). Checked here, as the personal path's
+    // `createBookingSchema` checks them, so an agent's bad email is a 400 that
+    // names the field rather than a booking nobody can be reached at.
+    const attendees = machineAttendeesSchema.safeParse({ attendees: body.attendees });
+    if (!attendees.success) throw invalidInput(attendees.error);
+
+    // A retried request with the same Idempotency-Key answers the booking the
+    // first one made, as the personal path does. The team write stores the key
+    // but does not replay it, so the lookup happens here: before the write,
+    // and again after a refused one (a concurrent twin may have won the race).
+    const replay = await this.replayTeamBooking(accountId, target.etId, idempotencyKey);
+    if (replay) return replay;
+    const outcome = await rejectInvalidInput(
+      this.svc.teamBook(
+        code,
+        target.teamSlug,
+        {
+          slug: target.slug,
+          startUtc: body.startUtc,
+          attendee: attendees.data.attendees[0]!,
+          additionalAttendees: attendees.data.attendees.slice(1),
+          answers: body.answers,
+        },
+        // API-key write: exempt from the duplicate-booking guard (#69) and
+        // the holder of the idempotency key (#104) — context, never body.
+        { apiKeyWrite: true, idempotencyKey },
+      ),
+    );
+    if (isServiceError(outcome)) {
+      const raced = await this.replayTeamBooking(accountId, target.etId, idempotencyKey);
+      if (raced) return raced;
+    }
+    const result = unwrap(outcome);
+    return {
+      uid: result.uid,
+      status: result.status,
+      startUtc: result.startUtc,
+      endUtc: result.endUtc,
+      attendees: [result.attendee],
+      host: await this.hostOf(result.hostMemberId),
+    };
+  }
+
+  /**
+   * The machine envelope of the booking an earlier request with this key made
+   * for this team event type, or null. Account-scoped (#104): the stored key is
+   * namespaced by account, and the row is read only within it. A key that is
+   * not a valid one is left for the write to refuse with its 400.
+   */
+  private async replayTeamBooking(accountId: string, eventTypeId: string, key: string | undefined) {
+    if (!key || key.length > 200) return null;
+    const row = await this.db.get<{
+      id: string;
+      uid: string;
+      status: string;
+      start_ms: number;
+      end_ms: number;
+      host_member_id: string;
+    }>(
+      sql`SELECT id, uid, status, start_ms, end_ms, host_member_id FROM booking
+          WHERE account_id = ${accountId} AND event_type_id = ${eventTypeId}
+            AND idempotency_key = ${scopedIdempotencyKey(accountId, key)} LIMIT 1`,
+    );
+    if (!row) return null;
+    const attendee = await this.db.get<{ name: string; email: string; time_zone: string }>(
+      sql`SELECT name, email, time_zone FROM booking_attendee
+          WHERE booking_id = ${row.id} ORDER BY created_at ASC LIMIT 1`,
+    );
+    return {
+      uid: row.uid,
+      status: row.status,
+      startUtc: new Date(Number(row.start_ms)).toISOString(),
+      endUtc: new Date(Number(row.end_ms)).toISOString(),
+      attendees: attendee ? [{ name: attendee.name, email: attendee.email, timeZone: attendee.time_zone }] : [],
+      host: await this.hostOf(row.host_member_id),
     };
   }
 
