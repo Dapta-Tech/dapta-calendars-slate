@@ -1439,7 +1439,9 @@ export const openapiSpec = {
       get: {
         tags: ['REST API'],
         summary: 'Get open times',
-        description: 'The open times of one event. A window longer than 60 days is cut to 60 days.',
+        description:
+          'The open times of one event. A window longer than 60 days is cut to 60 days. ' +
+          'A team event type, addressed by `eventTypeId`, answers the times at least one of its hosts can take.',
         security: [{ apiKey: [] }],
         parameters: ['eventTypeId', 'handle', 'slug', 'from', 'to', 'timeZone'].map((name) => ({
           name,
@@ -1458,7 +1460,10 @@ export const openapiSpec = {
       post: {
         tags: ['REST API'],
         summary: 'Create a booking',
-        description: 'Books a time for the people in `attendees`. Send an Idempotency-Key so a retry never books twice.',
+        description:
+          'Books a time for the people in `attendees`. Send an Idempotency-Key so a retry never books twice. ' +
+          'A team event type, addressed by `eventTypeId`, is booked with the host its team picks (round-robin, fixed hosts, collective); ' +
+          'the response then adds `host`: `{memberId, name}`.',
         security: [{ apiKey: [] }],
         parameters: [
           {
@@ -1487,7 +1492,7 @@ export const openapiSpec = {
             answers: { type: 'object', additionalProperties: true },
           },
         }),
-        responses: { '201': { description: '{uid,status,startUtc,endUtc}' } },
+        responses: { '201': { description: '{uid,status,startUtc,endUtc,attendees[]} (+ host for a team event type)' } },
       },
       get: {
         tags: ['REST API'],
