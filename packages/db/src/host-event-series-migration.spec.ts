@@ -90,7 +90,8 @@ for (const dialect of ["sqlite", "postgres"] as const) {
         const { db, close } = await database(dialect);
         try {
           const applied = await migrate(db);
-          expect(applied.slice(-2)).toEqual([owner, series]);
+          // Later migrations may follow; the series one still lands right after the owner's.
+          expect(applied.filter((name) => name <= series).slice(-2)).toEqual([owner, series]);
           expect(
             applied.filter((name) => name.slice(0, 4) === series.slice(0, 4)),
           ).toEqual([series]);
@@ -127,7 +128,8 @@ for (const dialect of ["sqlite", "postgres"] as const) {
           );
           expect(before).toBeDefined();
 
-          expect(await migrate(db)).toEqual([series]);
+          // Only the series migration among those it knew; any later one is not this test's concern.
+          expect((await migrate(db)).filter((name) => name <= series)).toEqual([series]);
           await assertSchema(db);
           expect(
             await db.get(

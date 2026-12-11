@@ -114,6 +114,41 @@ describePg('repository (real Postgres — the tested truth)', () => {
     expect(threw).toBe(true);
   });
 
+  it('booking_no_overlap is per overlap lane: same lane is refused (23P01), another lane is allowed', async () => {
+    const account = await getAccountByCode(db, 'acme');
+    const host = `pg-lane-host-${run}`;
+    const start = Date.UTC(2030, 1, 1, 15, 0, 0);
+    const end = start + 30 * 60_000;
+    const now = Date.now();
+    const rawInsert = (lane: string, s: number, e: number, status = 'accepted') =>
+      db.run(sql`INSERT INTO booking (id, account_id, uid, host_member_id, title, start_ms, end_ms,
+        status, overlap_lane, created_at, updated_at)
+        VALUES (${randomUUID()}, ${account!.id}, ${randomUUID()}, ${host}, ${'Lane'}, ${s}, ${e},
+        ${status}, ${lane}, ${now}, ${now})`);
+
+    await rawInsert('host', start, end);
+    // A different lane may overlap the host lane, and another lane may overlap that one.
+    await rawInsert('lane-a', start, end);
+    await rawInsert('lane-b', start + 10 * 60_000, end + 10 * 60_000);
+    // The same lane may not, whichever lane it is: accepted or pending.
+    for (const lane of ['host', 'lane-a', 'lane-b']) {
+      let code: string | undefined;
+      try {
+        await rawInsert(lane, start + 5 * 60_000, end + 5 * 60_000, lane === 'lane-b' ? 'pending' : 'accepted');
+      } catch (err) {
+        expect(isExclusionViolation(err)).toBe(true);
+        code = '23P01';
+      }
+      expect(code).toBe('23P01');
+    }
+    // The guard keeps its documented name.
+    const named = await db.all<{ conname: string }>(
+      sql`SELECT conname FROM pg_constraint WHERE conname IN ('booking_no_overlap', 'booking_no_overlap_lane')
+          AND conrelid = 'booking'::regclass`,
+    );
+    expect(named.map((r) => r.conname)).toEqual(['booking_no_overlap']);
+  });
+
   it('a repeating host event is held by the same guards on every date, written, extended or moved', async () => {
     const account = await getAccountByCode(db, 'acme');
     const host = randomUUID();

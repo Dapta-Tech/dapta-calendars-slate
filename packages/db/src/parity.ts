@@ -56,6 +56,7 @@ import {
   lockMembers,
   memberHeldSql,
 } from './repository';
+import { HOST_LANE, overlapLaneFor, overlapLaneForId } from './overlap-lane';
 import { effectiveReminders, parseEventReminders, type EventReminder } from './reminders';
 import {
   duplicateGuardApplies,
@@ -200,6 +201,7 @@ export async function reserveSlot(
     uid,
     releaseAtMs,
     now,
+    lane: overlapLaneFor(eventType),
   });
   if (placed !== 'ok') return { ok: false, reason: placed };
   return { ok: true, uid, releaseAtMs };
@@ -240,16 +242,23 @@ export async function insertHoldGuarded(
     uid: string;
     releaseAtMs: number;
     now: number;
+    /**
+     * The event's overlap lane (`overlap-lane.ts`): the hold is written in it,
+     * and only holds and bookings in that lane can refuse it. Omitted = the
+     * host lane, as before the option existed.
+     */
+    lane?: string;
   },
 ): Promise<'ok' | 'INVALID_SLOT' | 'RATE_LIMITED'> {
-  const overlap = memberHeldSql(h.memberId, h.startMs, h.endMs, h.now);
+  const lane = h.lane ?? HOST_LANE;
+  const overlap = memberHeldSql(h.memberId, h.startMs, h.endMs, h.now, undefined, lane);
   // Any booking of this host over the time (as organizer or co-host) blocks
   // the hold, except this event's own group booking at this start while it
   // still has a seat: while the people on it (`peopleOn`, as the seat write
   // and availability count them, guests included) are fewer than its seats.
   type Booked = { id: string; event_type_id: string | null; start_ms: number | string; metadata: unknown };
   const booked = sql`SELECT b.id, b.event_type_id, b.start_ms, b.metadata FROM booking b
-      WHERE b.status IN ('accepted','pending')
+      WHERE b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
         AND b.start_ms < ${h.endMs} AND b.end_ms > ${h.startMs}
         AND (b.host_member_id = ${h.memberId}
              OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${h.memberId}))`;
@@ -269,9 +278,9 @@ export async function insertHoldGuarded(
   const active = sql`SELECT COUNT(*) AS n FROM slot_reservation
       WHERE member_id = ${h.memberId} AND release_at_ms > ${h.now}`;
   const insert = sql`INSERT INTO slot_reservation (id, account_id, event_type_id, member_id, slot_start_ms,
-        slot_end_ms, uid, release_at_ms, is_seat, created_at)
+        slot_end_ms, uid, release_at_ms, is_seat, overlap_lane, created_at)
       VALUES (${randomUUID()}, ${h.accountId}, ${h.eventTypeId}, ${h.memberId}, ${h.startMs},
-        ${h.endMs}, ${h.uid}, ${h.releaseAtMs}, 0, ${h.now})`;
+        ${h.endMs}, ${h.uid}, ${h.releaseAtMs}, 0, ${lane}, ${h.now})`;
 
   if (db.dialect === 'sqlite') {
     const native = db.sqlite!;
@@ -642,6 +651,8 @@ async function hostFreeSlotMs(
     /** The booking being MOVED, dropped from this host's busy set so it cannot
      *  block its own reschedule — its buffers included. */
     excludeBookingId?: string;
+    /** The overlap lane busy is read in (`overlap-lane.ts`). Team events omit it: always the host lane. */
+    lane?: string;
   } = {},
 ): Promise<{ free: Set<number>; reason: AvailabilityEmptyReason | null }> {
   const member = await db.get<{
@@ -667,6 +678,7 @@ async function hostFreeSlotMs(
   // Fail-closed: an unreadable external calendar contributes NO free slots
   // (never offer times we couldn't conflict-check) and reports why.
   let busy: Interval[] = [];
+  const lane = opts.lane ?? HOST_LANE;
   if (!opts.rulesOnly) {
     // Past both edges by a slot and its buffers; see `busyReadSpan`.
     const read = busyReadSpan(fromMs, toMs, et);
@@ -677,8 +689,11 @@ async function hostFreeSlotMs(
       return { free: new Set(), reason: 'CALENDAR_UNAVAILABLE' };
     }
     busy = [
-      ...(await loadBusyForHost(db, host.member_id, read.fromMs, read.toMs, undefined, opts.excludeBookingId)),
-      ...(await loadReservationBusy(db, host.member_id, read.fromMs, read.toMs, now.getTime())),
+      // A team event is always in the host lane (`overlap-lane.ts`): its stored
+      // `allow_concurrent_bookings` is ignored. Only the reschedule picker of a
+      // PERSONAL booking passes the event's own lane.
+      ...(await loadBusyForHost(db, host.member_id, read.fromMs, read.toMs, undefined, opts.excludeBookingId, lane)),
+      ...(await loadReservationBusy(db, host.member_id, read.fromMs, read.toMs, now.getTime(), lane)),
       ...externalBusy,
     ];
   }
@@ -930,10 +945,16 @@ export type TeamBookingOutcome =
  * whether as the primary host_member_id OR an assigned co-host (booking_host).
  * `exceptBookingId` drops ONE booking from the check: a reschedule asks this of
  * the booking it is moving, which must never block its own move. */
-function memberOverlapSql(memberId: string, startMs: number, endMs: number, exceptBookingId?: string) {
+function memberOverlapSql(
+  memberId: string,
+  startMs: number,
+  endMs: number,
+  exceptBookingId?: string,
+  lane: string = HOST_LANE,
+) {
   const except = exceptBookingId ? sql` AND b.id <> ${exceptBookingId}` : sql``;
   return sql`SELECT b.id FROM booking b
-    WHERE b.status IN ('accepted','pending')
+    WHERE b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
       AND b.start_ms < ${endMs} AND b.end_ms > ${startMs}${except}
       AND (b.host_member_id = ${memberId}
            OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${memberId}))
@@ -1619,6 +1640,10 @@ export async function rescheduleBooking(
   // `getBookingRescheduleAvailability` — scoped to this same set — so the
   // picker and this write agree by construction rather than by coincidence.
   const assignedHostIds = await loadAssignedHostIds(db, b.id, b.host_member_id);
+  // The lane the booking is written in from now on: its event type's lane as
+  // configured now (`overlap-lane.ts`). A host event has no event type, so the
+  // host lane. The move is checked, and the row stamped, in this one lane.
+  const lane = await overlapLaneForId(db, b.event_type_id);
   // A team host may carry its own schedule (`event_type_host.schedule_id`), and
   // that override — not the event type's own schedule — is what the team
   // availability projection resolves against. Validate through the same one, or
@@ -1642,6 +1667,7 @@ export async function rescheduleBooking(
         hostScheduleId: hostScheduleIds.get(hostMemberId),
         startMs: args.newStartMs,
         excludeBookingId: b.id,
+        lane,
         now: args.now,
       });
       if (!bookable) return { ok: false, reason: 'INVALID_SLOT' };
@@ -1698,7 +1724,7 @@ export async function rescheduleBooking(
   // holds its slot just as an accepted one does. Both are what create enforces;
   // the old single-host, accepted-only check was strictly weaker.
   const overlapChecks = assignedHostIds.map((id) =>
-    memberOverlapSql(id, args.newStartMs, newEndMs, b.id),
+    memberOverlapSql(id, args.newStartMs, newEndMs, b.id, lane),
   );
   // Restore the reschedule audit trail: since this is an in-place move (uid
   // stable, no mint-new row), record where it came FROM (the previous start) in
@@ -1709,7 +1735,7 @@ export async function rescheduleBooking(
   // rewriting the time of a booking that is no longer on.
   const updateSql = sql`UPDATE booking SET start_ms = ${args.newStartMs}, end_ms = ${newEndMs},
     rescheduled = 1, from_reschedule = ${previousStartUtc}, metadata = ${metaExpr},
-    updated_at = ${now} WHERE id = ${b.id} AND status = 'accepted'
+    overlap_lane = ${lane}, updated_at = ${now} WHERE id = ${b.id} AND status = 'accepted'
     RETURNING id`;
 
   const moved = await runGuardedUpdate(db, assignedHostIds, overlapChecks, updateSql);
@@ -1851,6 +1877,7 @@ export async function getBookingRescheduleAvailability(
     const { free, reason } = await hostFreeSlotMs(db, host, et, args.fromMs, args.toMs, now, {
       calendar,
       excludeBookingId: b.id,
+      lane: overlapLaneFor(et),
     });
     hostSets.push({ isFixed: true, free, reason });
   }
@@ -1973,6 +2000,8 @@ export async function confirmBooking(
   const overlapChecks = hostIds.map(
     (hostId) => sql`SELECT b.id FROM booking b
       WHERE b.status = 'accepted' AND b.id <> ${b.id}
+        -- Only bookings in the confirmed booking's own overlap lane.
+        AND b.overlap_lane = (SELECT me.overlap_lane FROM booking me WHERE me.id = ${b.id})
         AND b.start_ms < ${b.end_ms} AND b.end_ms > ${b.start_ms}
         AND (b.host_member_id = ${hostId}
              OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${hostId}))

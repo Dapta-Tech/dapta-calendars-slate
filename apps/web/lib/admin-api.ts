@@ -431,6 +431,9 @@ export interface EventType {
   requiresConfirmation: boolean;
   /** Duplicate-booking guard (#69) — false on every event nobody switched on. */
   preventDuplicateBookings: boolean;
+  /** Bookable at the same time as the host's other events — false on every event
+   *  nobody switched on, and always false for a team event. */
+  allowConcurrentBookings: boolean;
   seatsPerTimeSlot: number | null;
   bookingFields: unknown[];
   /** Reminders + follow-up owned by this event (#68) — always the EFFECTIVE
