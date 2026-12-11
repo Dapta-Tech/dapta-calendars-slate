@@ -170,6 +170,7 @@ export function EventTypeForm({
     scheduleId,
     requiresConfirmation,
     preventDuplicateBookings,
+    allowConcurrentBookings,
     hidden,
     redirectUrl,
     redirectData,
@@ -201,6 +202,7 @@ export function EventTypeForm({
   const setScheduleId = setter('scheduleId');
   const setRequiresConf = setter('requiresConfirmation');
   const setPreventDuplicate = setter('preventDuplicateBookings');
+  const setAllowConcurrent = setter('allowConcurrentBookings');
   const setHidden = setter('hidden');
   const setRedirectUrl = setter('redirectUrl');
   const setRedirectData = setter('redirectData');
@@ -645,6 +647,20 @@ export function EventTypeForm({
                   m={editor.notice}
                 />
               </div>
+              {/* Personal events only (v1): a team booking is assigned across several
+                  hosts, so the option is neither offered nor honoured there. */}
+              {!isTeamEvent ? (
+                <div className="flex flex-col gap-inline">
+                  <label className="flex cursor-pointer items-center gap-inline text-sm">
+                    <Checkbox
+                      checked={allowConcurrentBookings}
+                      onChange={(e) => setAllowConcurrent(e.target.checked)}
+                    />
+                    {m.concurrentBookings.label}
+                  </label>
+                  <p className="text-xs text-muted-foreground">{m.concurrentBookings.hint}</p>
+                </div>
+              ) : null}
             </section>
 
             {connections || (!isTeamEvent && teams) || (isTeamEvent && scheduling) ? (

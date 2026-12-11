@@ -60,6 +60,8 @@ export interface EventTypeDraft {
   customHours: CustomHoursDraft;
   requiresConfirmation: boolean;
   preventDuplicateBookings: boolean;
+  /** Bookable at the same time as the host's other events (personal events only). */
+  allowConcurrentBookings: boolean;
   hidden: boolean;
   /** '' is "none". */
   redirectUrl: string;
@@ -124,6 +126,8 @@ export function initialDraft({
     // cannot silently switch it back off. A new event starts off, which is also
     // what every event that predates this reads as.
     preventDuplicateBookings: initial?.preventDuplicateBookings ?? false,
+    // Hydrated like the duplicate guard, so editing cannot switch it back off.
+    allowConcurrentBookings: initial?.allowConcurrentBookings ?? false,
     hidden: initial?.hidden ?? false,
     redirectUrl: initial?.successRedirectUrl ?? '',
     redirectData: initial?.successRedirectData ?? '',
@@ -238,6 +242,9 @@ export function toPayload(d: EventTypeDraft, ctx: PayloadContext): EventTypePayl
     // Travels on create AND edit, personal AND team events — both public
     // write paths honour it, so the editor must not offer it on only one.
     preventDuplicateBookings: d.preventDuplicateBookings,
+    // Personal events only (v1): never sent for a team event, whose editor does
+    // not offer it (the API ignores it there anyway).
+    ...(isTeamEvent ? {} : { allowConcurrentBookings: d.allowConcurrentBookings }),
     hidden: d.hidden,
     bookingFields: d.fields.filter((f) => f.name && f.label),
     reminders: d.reminders,
