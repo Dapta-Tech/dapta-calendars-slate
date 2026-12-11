@@ -44,6 +44,8 @@ export interface EventTypePayload {
   /** Duplicate-booking guard (#69): one upcoming booking per email on this
    *  event. Travels on CREATE and EDIT, personal and team events alike. */
   preventDuplicateBookings: boolean;
+  /** Personal events only; omitted for a team event. */
+  allowConcurrentBookings?: boolean;
   hidden: boolean;
   /** Omitted when `customHours` is sent: the API takes one source or the other. */
   scheduleId?: string | null;

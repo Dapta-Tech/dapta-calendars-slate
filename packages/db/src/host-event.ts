@@ -15,6 +15,9 @@
  *    never overlap another of the host's bookings. What the host may choose to
  *    ignore (`allowConflicts`) is only what dCal does not own: busy time on
  *    the connected calendar and another caller's hold.
+ *  - a host event is always in the host overlap lane (`overlap-lane.ts`): it
+ *    is not blocked by bookings of events that allow concurrent bookings, and
+ *    does not block them.
  */
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
@@ -31,6 +34,7 @@ import {
   parseJsonColumn,
   scopedIdempotencyKey,
 } from './repository';
+import { HOST_LANE } from './overlap-lane';
 
 /** Longest host event: a day. Longer spans (a week off) are all-day events, a follow-up. */
 export const HOST_EVENT_MAX_MINUTES = 24 * 60;
@@ -163,7 +167,7 @@ export async function bookingConflicts(
   }>(
     sql`SELECT b.uid, b.status, b.start_ms, b.end_ms, b.title, b.event_type_id, et.title AS event_title
         FROM booking b LEFT JOIN event_type et ON et.id = b.event_type_id
-        WHERE b.status IN ('accepted','pending')
+        WHERE b.status IN ('accepted','pending') AND b.overlap_lane = ${HOST_LANE}
           AND b.start_ms < ${endMs} AND b.end_ms > ${startMs}
           AND (b.host_member_id = ${memberId}
                OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${memberId}))
@@ -191,7 +195,7 @@ export async function holdConflicts(
 ): Promise<HostEventConflict[]> {
   const rows = await db.all<{ slot_start_ms: number | string; slot_end_ms: number | string }>(
     sql`SELECT slot_start_ms, slot_end_ms FROM slot_reservation
-        WHERE member_id = ${memberId} AND release_at_ms > ${now}
+        WHERE member_id = ${memberId} AND release_at_ms > ${now} AND overlap_lane = ${HOST_LANE}
           AND slot_start_ms < ${endMs} AND slot_end_ms > ${startMs}
         ORDER BY slot_start_ms ASC LIMIT ${limit}`,
   );

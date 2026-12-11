@@ -18,6 +18,7 @@ import {
   peopleRowsSql,
   scopedIdempotencyKey,
 } from './repository';
+import { overlapLaneForId } from './overlap-lane';
 
 export interface CalendarConnectionRow {
   id: string;
@@ -698,6 +699,9 @@ export async function rescheduleBookingV2(
   // a host with an override has the picker and this write reading different
   // hours. A personal event has no host rows, so this stays empty and
   // `isSlotBookable` resolves the event type's schedule exactly as before.
+  // The successor is written in its event type's lane as configured now (a
+  // host event has no event type: the host lane); the move is checked in it.
+  const lane = await overlapLaneForId(db, source.event_type_id);
   const hostScheduleIds = new Map<string, string | null>();
   if (source.event_type_id)
     for (const row of await db.all<{ member_id: string; schedule_id: string | null }>(
@@ -716,6 +720,7 @@ export async function rescheduleBookingV2(
         hostScheduleId: hostScheduleIds.get(hostMemberId),
         startMs: args.newStartMs,
         excludeBookingId: source.id,
+        lane,
       });
       if (!bookable) return { ok: false, reason: 'INVALID_SLOT' };
     }
@@ -765,7 +770,7 @@ export async function rescheduleBookingV2(
   const hostConflictQueries = hostIds.map(
     (hostMemberId) => sql`SELECT b.id FROM booking b
       WHERE b.id <> ${source.id}
-        AND b.status IN ('accepted','pending')
+        AND b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
         AND b.start_ms < ${newEndMs} AND b.end_ms > ${args.newStartMs}
         AND (b.host_member_id = ${hostMemberId}
           OR EXISTS (
@@ -776,7 +781,7 @@ export async function rescheduleBookingV2(
   );
   if (args.refuseHeld) {
     const heldAt = Date.now();
-    for (const hostMemberId of hostIds) hostConflictQueries.push(memberHeldSql(hostMemberId, args.newStartMs, newEndMs, heldAt));
+    for (const hostMemberId of hostIds) hostConflictQueries.push(memberHeldSql(hostMemberId, args.newStartMs, newEndMs, heldAt, undefined, lane));
   }
   const updateOld = sql`UPDATE booking
     SET status = 'cancelled', rescheduled = 1, rescheduled_to_uid = ${newUid},
@@ -791,7 +796,7 @@ export async function rescheduleBookingV2(
      calendar_description, seated, responses, metadata, cancellation_reason, cancelled_by, rescheduled,
      from_reschedule, rescheduled_from_uid, rescheduled_to_uid,
      rescheduling_reason, rescheduled_by_email, recurring_event_id,
-     idempotency_key, utm, created_at, updated_at)
+     idempotency_key, utm, overlap_lane, created_at, updated_at)
     VALUES (${newId}, ${source.account_id}, ${newUid}, ${source.event_type_id},
       ${source.host_member_id}, ${source.team_id}, ${source.title},
       ${args.newStartMs}, ${newEndMs}, ${source.status}, ${source.location}, ${source.location_kind ?? null},
@@ -802,7 +807,7 @@ export async function rescheduleBookingV2(
       ${args.reason ?? null}, ${args.rescheduledBy ?? null},
       ${source.recurring_event_id},
       ${args.idempotencyKey ? scopedIdempotencyKey(args.accountId, args.idempotencyKey) : null},
-      (SELECT utm FROM booking WHERE id = ${source.id}),
+      (SELECT utm FROM booking WHERE id = ${source.id}), ${lane},
       ${now}, ${now})`;
   const copyAttendees = sql`INSERT INTO booking_attendee
     (id, booking_id, name, email, email_normalized, time_zone, phone, notes, created_at)

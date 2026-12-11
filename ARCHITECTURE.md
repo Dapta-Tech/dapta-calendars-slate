@@ -136,6 +136,13 @@ Two overlapping accepted bookings for the same host are prevented by:
    makes an overlap *physically impossible* — the hard guarantee, present in CI and
    production.
 
+"The same host" means the same host **and the same overlap lane**
+(`booking.overlap_lane`, `packages/db/src/overlap-lane.ts`): `'host'` for every
+normal booking, or the event type's id for an event that switched on *Allow
+bookings at the same time as my other events*. Both guards compare the lane, so
+such an event blocks only itself, and normal events behave as always. Connected
+external calendar busy is not lane-aware and keeps blocking every event.
+
 SQLite (fast dev mode) has the app-level guard only; that is the one documented
 place the dev subset degrades. **CI runs the Postgres path on every PR**
 (`packages/db/src/repository.pg.spec.ts`) and directly asserts the `EXCLUDE`

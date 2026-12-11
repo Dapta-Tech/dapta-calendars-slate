@@ -35,6 +35,7 @@ import {
   hostEventAttendees,
   loadDestinationConnectionRefs,
   normalizeSchedulingMethod,
+  overlapLaneFor,
   replayHostEvent,
   parseJsonColumn,
   scopedIdempotencyKey,
@@ -500,7 +501,7 @@ async function refuseIfHeld(deps: McpToolDeps, resolved: Resolved, startUtc: str
   if (resolved.kind !== 'personal' || !resolved.member) return;
   const startMs = Date.parse(startUtc);
   const endMs = startMs + resolved.eventType.length_minutes * 60_000;
-  if (await heldByAnother(deps.db, resolved.member.id, startMs, endMs, ownReservationUid))
+  if (await heldByAnother(deps.db, resolved.member.id, startMs, endMs, ownReservationUid, overlapLaneFor(resolved.eventType)))
     throw new ToolFailure(
       'SLOT_TAKEN',
       'That time is being held right now, by someone else or by a hold this call did not pass as hold_id.',
@@ -1864,6 +1865,9 @@ const getEventTypeTool: ToolDef = {
       slot_interval_minutes: z.number().nullable(),
       requires_confirmation: z.boolean(),
       prevent_duplicate_bookings: z.boolean(),
+      allow_concurrent_bookings: z
+        .boolean()
+        .describe("True: bookings of this event do not block the host's other events, and theirs do not block it. Personal events only."),
       seats_per_slot: z.number().nullable(),
       questions: z.array(
         z.looseObject({ name: z.string(), label: z.string(), type: z.string(), required: z.boolean(), options: z.array(z.string()).optional() }),
@@ -1915,6 +1919,7 @@ const getEventTypeTool: ToolDef = {
       slot_interval_minutes: et.slotInterval,
       requires_confirmation: et.requiresConfirmation,
       prevent_duplicate_bookings: et.preventDuplicateBookings,
+      allow_concurrent_bookings: et.allowConcurrentBookings,
       seats_per_slot: et.seatsPerTimeSlot,
       questions: questionsOf(et.bookingFields),
       hosts: et.hosts.map((h) => ({ member_id: h.memberId, is_fixed: h.isFixed, priority: h.priority, weight: h.weight })),

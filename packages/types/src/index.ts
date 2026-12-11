@@ -1603,6 +1603,13 @@ export const eventTypeInputSchema = z.object({
    *  absent on create ⇒ off, which is also what every pre-existing event type
    *  reads as. Host-initiated and API-key writes are never subject to it. */
   preventDuplicateBookings: z.boolean().optional(),
+  /** Allow bookings at the same time as the host's other events: a booking of
+   *  this event then blocks only this same event, and bookings of the host's
+   *  other events do not block it. Omitted ⇒ unchanged; absent on create ⇒ off,
+   *  which is also what every pre-existing event type reads as. Personal events
+   *  only: a team event ignores it. Busy time on a connected external calendar
+   *  still blocks, as for every event. */
+  allowConcurrentBookings: z.boolean().optional(),
   seatsPerTimeSlot: z.number().int().positive().nullable().optional(),
   bookingFields: z.array(bookingFieldSchema).optional(),
   /** Reminders + follow-up, owned by the event type rather than the account

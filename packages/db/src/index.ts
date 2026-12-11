@@ -5,6 +5,7 @@
  */
 export * from './client';
 export * from './repository';
+export * from './overlap-lane';
 export * from './parity';
 export * from './duplicate-guard';
 export * from './one-off-link';
