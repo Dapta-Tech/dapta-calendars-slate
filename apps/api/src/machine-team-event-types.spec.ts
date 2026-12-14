@@ -123,6 +123,33 @@ describe('machine routes: team event types by eventTypeId', () => {
     expect(b.uid).toBe(a.uid);
   });
 
+  it('confines an existing booking key to its original event type', async () => {
+    const team = await h.key(['availability:read', 'bookings:write'], { eventTypeIds: [teamEventId] });
+    const personal = await h.key(['bookings:write'], { eventTypeIds: [personalEventId] });
+    const start = await firstTeamSlot(team);
+    const created = await book(team, teamEventId, start, ' José@bücher.example ', 'team-only');
+    expect(created.status).toBe(201);
+    const saved = await created.json() as { attendees: { email: string }[] };
+    expect(saved.attendees[0]?.email).toBe('José@bücher.example');
+    const conflict = await book(personal, personalEventId, start, 'other@example.test', 'team-only');
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({
+      error: 'IDEMPOTENCY_KEY_REUSED',
+      message: 'Key already used for another event type.',
+    });
+  });
+
+  it('returns one result for concurrent team retries without duplicating a booking', async () => {
+    const key = await h.key(['availability:read', 'bookings:write']);
+    const slots = (await (await availability(key, teamEventId)).json() as { slots: {startUtc: string}[] }).slots;
+    const responses = await Promise.all([1, 3].map(i =>
+      book(key, teamEventId, slots[i]!.startUtc, 'retry@example.test', 'same-team-key')));
+    expect(responses.map(r => r.status)).toEqual([201, 201]);
+    const ids = await Promise.all(responses.map(async r => ((await r.json()) as { uid: string }).uid));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toEqual(ids[0]);
+  });
+
   it('a key scoped to the team event type may use it', async () => {
     const key = await h.key(['availability:read'], { eventTypeIds: [teamEventId] });
     const res = await availability(key, teamEventId);

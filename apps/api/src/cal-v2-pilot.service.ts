@@ -10,6 +10,7 @@ import {
   listCalendarConnections,
   listProviderCalendars,
   markProviderCalendarSyncError,
+  normalizeAttendeeEmail,
   parseJsonColumn,
   rescheduleBookingV2,
   sql,
@@ -20,7 +21,13 @@ import { isValidTimeZone } from "@slate/shared";
 import { z } from "zod";
 import { BookingService } from "./booking.service";
 import { CalendarEffects } from "./calendar-effects";
-import { CalV2Service, compatibilityId, guestEmailSchema, v2Error } from "./cal-v2.service";
+import {
+  CalV2Service,
+  compatibilityId,
+  guestEmailSchema,
+  newGuestEmailSchema,
+  v2Error,
+} from "./cal-v2.service";
 import { stableStringify } from "./stable-stringify";
 import { DB } from "./tokens";
 
@@ -436,10 +443,14 @@ export class CalV2PilotService {
       idempotencyKey?: string;
       request: unknown;
       statusCode: number;
+      validateWrite?: () => void;
     },
     operation: (storedKey?: string) => Promise<T>,
   ): Promise<T> {
-    if (!args.idempotencyKey) return operation();
+    if (!args.idempotencyKey) {
+      args.validateWrite?.();
+      return operation();
+    }
     const key = idempotencyKeySchema.parse(args.idempotencyKey);
     const namespaceHash = hashApiValue(
       `${args.accountId}:${args.keyId}:${args.method}:${args.path}:${key}`,
@@ -460,6 +471,17 @@ export class CalV2PilotService {
         "Idempotency-Key was already used with a different request.",
       );
     if (claim.statusCode != null) return claim.responseBody as T;
+    try {
+      args.validateWrite?.();
+    } catch (error) {
+      // A rejected input must leave the key available for a correction.
+      // Never remove another attempt's claim or a completed result.
+      if (claim.inserted)
+        await this.db.run(
+          sql`DELETE FROM api_idempotency WHERE id = ${claim.id} AND status_code IS NULL`,
+        );
+      throw error;
+    }
     const response = await operation(`v2:${namespaceHash}`);
     await completeApiIdempotency(this.db, claim.id, args.statusCode, response);
     return response;
@@ -576,13 +598,25 @@ export class CalV2PilotService {
     allowedEventTypeIds?: string[] | null,
   ) {
     const body = addGuestsSchema.parse(raw);
-    await this.cal.bookingResponse(accountId, uid, allowedEventTypeIds);
+    const booking = await this.cal.bookingResponse(accountId, uid, allowedEventTypeIds);
     return this.mutate(
       {
         accountId,
         keyId,
         method: "POST",
         path: `/v2/bookings/${uid}/guests`,
+        validateWrite: () => {
+          // Match the repository's dedupe rule, including old addresses
+          // which would be refused if they were added for the first time.
+          const existing = new Set(
+            [...booking.guests, ...booking.attendees.map((a) => a.email)]
+              .map(normalizeAttendeeEmail),
+          );
+          body.guests.forEach(({ email }, index) => {
+            if (!existing.has(normalizeAttendeeEmail(email)))
+              newGuestEmailSchema.parse(email, { path: ["guests", index, "email"] });
+          });
+        },
         idempotencyKey,
         request: body,
         statusCode: 200,

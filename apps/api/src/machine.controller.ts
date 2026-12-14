@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ConflictException,
   ForbiddenException,
   GoneException,
   Get,
@@ -30,7 +31,7 @@ import {
   scopedIdempotencyKey,
   sql,
 } from '@slate/db';
-import { attendeeSchema, availabilityQuerySchema, teamAvailabilityQuerySchema, type ApiScope } from '@slate/types';
+import { attendeeSchema, bookingAttendeeSchema, availabilityQuerySchema, teamAvailabilityQuerySchema, type ApiScope } from '@slate/types';
 import { BookingService } from './booking.service';
 import { parseBookingsListQuery } from './bookings-list-query';
 import { AuthService, type ReqLike } from './auth.service';
@@ -81,7 +82,7 @@ type TeamTarget = { kind: 'team'; teamSlug: string; slug: string; etId: string }
 type MachineTarget = PersonalTarget | TeamTarget;
 
 /** The attendees of a team booking, checked as the personal path checks its one `attendee`. */
-const machineAttendeesSchema = z.object({ attendees: z.array(attendeeSchema).min(1) });
+const machineAttendeesSchema = z.object({ attendees: z.array(bookingAttendeeSchema).min(1) });
 
 /** `POST /v1/machine/bookings` body. */
 type MachineBookingBody = {
@@ -291,7 +292,15 @@ export class MachineController {
   ) {
     // Apply the machine contract before replay so a 400 names the offending field.
     const attendees = machineAttendeesSchema.safeParse({ attendees: body.attendees });
-    if (!attendees.success) throw invalidInput(attendees.error);
+    // A key may predate the stricter mailbox rule. Only a stored result
+    // may use the old syntax, never a fresh booking.
+    if (!attendees.success) {
+      if (idempotencyKey && z.array(attendeeSchema).min(1).safeParse(body.attendees).success) {
+        const previous = await this.replayTeamBooking(accountId, target.etId, idempotencyKey);
+        if (previous) return previous;
+      }
+      throw invalidInput(attendees.error);
+    }
 
     // A retried request with the same Idempotency-Key answers the booking the
     // first one made, as the personal path does. The team write stores the key
@@ -326,7 +335,7 @@ export class MachineController {
       startUtc: result.startUtc,
       endUtc: result.endUtc,
       attendees: [result.attendee],
-      host: await this.hostOf(result.hostMemberId),
+      host: { memberId: result.hostMemberId, name: result.host.name },
     };
   }
 
@@ -339,6 +348,7 @@ export class MachineController {
   private async replayTeamBooking(accountId: string, eventTypeId: string, key: string | undefined) {
     if (!key || key.length > 200) return null;
     const row = await this.db.get<{
+      event_type_id: string | null;
       id: string;
       uid: string;
       status: string;
@@ -346,11 +356,13 @@ export class MachineController {
       end_ms: number;
       host_member_id: string;
     }>(
-      sql`SELECT id, uid, status, start_ms, end_ms, host_member_id FROM booking
-          WHERE account_id = ${accountId} AND event_type_id = ${eventTypeId}
+      sql`SELECT event_type_id, id, uid, status, start_ms, end_ms, host_member_id FROM booking
+          WHERE account_id = ${accountId}
             AND idempotency_key = ${scopedIdempotencyKey(accountId, key)} LIMIT 1`,
     );
     if (!row) return null;
+    if (row.event_type_id !== eventTypeId)
+      throw new ConflictException({ error: 'IDEMPOTENCY_KEY_REUSED', message: 'Key already used for another event type.' });
     const attendee = await this.db.get<{ name: string; email: string; time_zone: string }>(
       sql`SELECT name, email, time_zone FROM booking_attendee
           WHERE booking_id = ${row.id} ORDER BY created_at ASC LIMIT 1`,

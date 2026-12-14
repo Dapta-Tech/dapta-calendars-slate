@@ -91,11 +91,18 @@ const metadataSchema = z
     "metadata must contain at most 50 keys.",
   );
 
-/** Both v2 guest shapes validate before any idempotency key is claimed. */
-export const guestEmailSchema = z
-  .string()
-  .email("Invalid guest email.")
-  .refine(isBookingEmail, "Invalid guest email.");
+// Keep the original v2 syntax and defaults for hashing and replay. Only a
+// new write has to pass the current mailbox rules.
+export const guestEmailSchema = z.string().email("Invalid guest email.");
+
+export const newGuestEmailSchema = z.string().refine(isBookingEmail, "Invalid guest email.");
+
+const newBookingEmails = z.object({
+  attendee: z.object({
+    email: z.string().refine(isBookingEmail, "Invalid attendee email."),
+  }),
+  guests: z.array(newGuestEmailSchema),
+});
 
 const createBookingSchema = z
   .object({
@@ -104,7 +111,7 @@ const createBookingSchema = z
     attendee: z
       .object({
         name: z.string().min(1).max(200),
-        email: z.string().email().refine(isBookingEmail, "Invalid attendee email."),
+        email: z.string().email(),
         timeZone: z.string().refine(isValidTimeZone, "Invalid IANA time zone."),
         phoneNumber: z.string().max(32).optional(),
         language: z.string().default("en"),
@@ -439,6 +446,7 @@ export class CalV2Service {
 
   private async existingIdempotentBooking(
     accountId: string,
+    eventTypeId: string,
     storedKey: string,
     requestHash: string,
   ): Promise<{
@@ -448,14 +456,22 @@ export class CalV2Service {
     // These rows are written by `createBooking` / `createTeamBooking`, which
     // namespace the stored key by account (#104) — so the lookup has to apply
     // the same transform or the replay silently misses and re-books.
-    const prior = await this.db.get<{ uid: string; metadata: unknown }>(
-      sql`SELECT uid, metadata FROM booking
+    const prior = await this.db.get<{
+      uid: string;
+      event_type_id: string | null;
+      metadata: unknown;
+    }>(
+      sql`SELECT uid, event_type_id, metadata FROM booking
           WHERE account_id = ${accountId}
             AND idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`,
     );
     if (!prior) return null;
     const metadata = parseJsonColumn<StoredMetadata>(prior.metadata, {});
-    if (metadata._idempotency?.requestHash !== requestHash)
+    // The same slug may have been reassigned since the original request.
+    if (
+      prior.event_type_id !== eventTypeId ||
+      metadata._idempotency?.requestHash !== requestHash
+    )
       v2Error(
         409,
         "IDEMPOTENCY_KEY_REUSED",
@@ -726,6 +742,26 @@ export class CalV2Service {
       };
     }
 
+    const requestHash = nonCredentialDigest(stableStringify(input));
+    const storedKey = idempotencyKey
+      ? `v2:${nonCredentialDigest(
+          `${accountId}:${keyIdentity}:POST:${BOOKING_PATH}:${idempotencyKeySchema.parse(idempotencyKey)}`,
+        )}`
+      : undefined;
+    if (storedKey) {
+      const prior = await this.existingIdempotentBooking(
+        accountId,
+        resolved.eventType.id,
+        storedKey,
+        requestHash,
+      );
+      if (prior)
+        return prior.response
+          ? (prior.response as Awaited<ReturnType<typeof this.bookingResponse>>)
+          : this.bookingResponse(accountId, prior.uid);
+    }
+
+    newBookingEmails.parse(input);
     const guests = [
       ...new Map(
         input.guests
@@ -737,24 +773,6 @@ export class CalV2Service {
           .map((email) => [normalizeAttendeeEmail(email), email]),
       ).values(),
     ];
-    const requestHash = nonCredentialDigest(stableStringify(input));
-    const storedKey = idempotencyKey
-      ? `v2:${nonCredentialDigest(
-          `${accountId}:${keyIdentity}:POST:${BOOKING_PATH}:${idempotencyKeySchema.parse(idempotencyKey)}`,
-        )}`
-      : undefined;
-    if (storedKey) {
-      const prior = await this.existingIdempotentBooking(
-        accountId,
-        storedKey,
-        requestHash,
-      );
-      if (prior)
-        return prior.response
-          ? (prior.response as Awaited<ReturnType<typeof this.bookingResponse>>)
-          : this.bookingResponse(accountId, prior.uid);
-    }
-
     const internalMetadata = {
       _publicMetadata: input.metadata,
       _guests: guests.map((email) => email.trim()),
@@ -843,6 +861,7 @@ export class CalV2Service {
       if (storedKey) {
         const prior = await this.existingIdempotentBooking(
           accountId,
+          resolved.eventType.id,
           storedKey,
           requestHash,
         );

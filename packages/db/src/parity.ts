@@ -30,6 +30,7 @@ import {
 import type { CalendarProvider } from '@slate/calendar';
 import { decryptSecret, encryptSecret, SecretCryptoError, webhookSecretAad } from './crypto';
 import { sql, type Db } from './client';
+import { sqliteBookingWrite } from './sqlite-booking-write';
 import {
   attendeeWithoutAddress,
   bookingLocale,
@@ -1340,13 +1341,14 @@ async function runGuarded(
   statements: Array<ReturnType<typeof sql>>,
 ): Promise<boolean> {
   if (db.dialect === 'sqlite') {
-    return db.sqlite!.txn<boolean>(
+    return sqliteBookingWrite<boolean>(
+      db,
       () => {
         for (const check of overlapChecks) if (db.sqlite!.drizzle.get(check)) return false;
         for (const stmt of statements) db.sqlite!.drizzle.run(stmt);
         return true;
       },
-      { immediate: true },
+      false,
     );
   }
   const pg = db.pg!.drizzle;
@@ -1435,7 +1437,8 @@ async function insertEqualShareGuarded(
   ];
   if (db.dialect === 'sqlite') {
     const lite = db.sqlite!.drizzle;
-    return db.sqlite!.txn<EqualShareWrite>(
+    return sqliteBookingWrite<EqualShareWrite>(
+      db,
       () => {
         const loads = new Map(
           hosts.map((h) => [h.memberId, toEventHostLoad(lite.get<EventHostLoadRow>(eventHostLoadSql(eventTypeId, h.memberId)))]),
@@ -1446,7 +1449,7 @@ async function insertEqualShareGuarded(
         for (const stmt of statementsFor(pick)) lite.run(stmt);
         return { kind: 'written', host: pick };
       },
-      { immediate: true },
+      { kind: 'taken' },
     );
   }
   try {

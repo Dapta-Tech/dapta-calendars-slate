@@ -26,6 +26,7 @@ import type { CalendarProvider } from '@slate/calendar';
 import { isBookingEmail } from '@slate/shared';
 import { normalizeEventTracking, type EventTracking } from '@slate/types';
 import type { Db } from './client';
+import { sqliteBookingWrite } from './sqlite-booking-write';
 import { loadExternalBusy } from './calendar-refs';
 import { applyCalendarTemplates, applySharedFallback, markSharedSql } from './calendar-text';
 import { canonicalPublicCode } from './short-links';
@@ -167,6 +168,7 @@ export interface EventTypeRow {
 }
 
 export type BookingOutcome =
+  | { ok: false; reason: 'IDEMPOTENCY_KEY_REUSED' }
   | {
       ok: true;
       booking: BookingRecord;
@@ -1086,6 +1088,20 @@ export async function createBooking(
   if (live && (live.eventTypeId !== eventType.id || live.accountId !== account.id))
     return { ok: false, reason: 'ONE_OFF_NOT_FOUND' };
 
+  // Replay before applying today's email rules to a legacy booking. The key is
+  // account-wide, so it can belong to a different personal or team event.
+  const replay = async (): Promise<BookingOutcome | undefined> => {
+    if (!args.idempotencyKey) return undefined;
+    const prior = await findBookingByIdempotencyKey(db, account.id, args.idempotencyKey);
+    if (!prior) return undefined;
+    if (prior.eventTypeId !== eventType.id) return { ok: false, reason: 'IDEMPOTENCY_KEY_REUSED' };
+    return { ok: true, booking: prior.record, manageToken: '', deduplicated: true };
+  };
+  const prior = await replay();
+  if (prior) return prior;
+  const lostRace = async (): Promise<BookingOutcome> =>
+    (await replay()) ?? { ok: false, reason: 'SLOT_TAKEN' };
+
   // Start-instant sanity (QA fix 8) — applies to every surface, including the
   // host "Any time (outside availability)" path that let a 1905 date through.
   const rangeErr = bookingStartOutOfRange(args.startMs);
@@ -1095,6 +1111,7 @@ export async function createBooking(
   const fields = parseJsonColumn<BookingFieldDef[]>(eventType.booking_fields, []);
   const invalid = validateIntakeAnswers(fields, args.answers);
   if (invalid) return { ok: false, reason: 'INVALID', message: invalid };
+
   const unnamed = attendeeWithoutAddress(args.attendee, args.additionalAttendees);
   if (unnamed) return { ok: false, reason: 'INVALID', message: unnamed };
 
@@ -1135,16 +1152,6 @@ export async function createBooking(
         now: new Date(),
       }).some((d) => d.getTime() === args.startMs);
     if (!offered) return { ok: false, reason: 'INVALID', message: 'That time is not available.' };
-  }
-
-  // Idempotency: return the prior booking for a repeated key. Scoped to the
-  // account resolved above (#104) — a key only ever replays its own tenant's
-  // booking.
-  if (args.idempotencyKey) {
-    const prior = await findBookingByIdempotencyKey(db, account.id, args.idempotencyKey);
-    // Replay: return the existing booking, do NOT re-mint the token, and flag it
-    // deduplicated (B3 — contract).
-    if (prior) return { ok: true, booking: prior.record, manageToken: '', deduplicated: true };
   }
 
   // Hold validation at consume: a reservation that is missing or expired → 410.
@@ -1447,15 +1454,15 @@ export async function createBooking(
   if (db.dialect === 'sqlite') {
     // IMMEDIATE: a second API process on the same file waits for this write
     // lock and then sees this booking, as the hold write does.
-    const outcome = db.sqlite!.txn<'ok' | 'conflict'>(() => {
+    const outcome = sqliteBookingWrite<'ok' | 'conflict'>(db, () => {
       if (overlapExists(db, member.id, startMs, endMs)) return 'conflict';
       if (heldByOthers && db.sqlite!.drizzle.get(heldByOthers)) return 'conflict';
       db.sqlite!.drizzle.run(insertBooking);
       db.sqlite!.drizzle.run(insertAttendee);
       for (const attendee of insertAdditionalAttendees) db.sqlite!.drizzle.run(attendee);
       return 'ok';
-    }, { immediate: true });
-    if (outcome === 'conflict') return { ok: false, reason: 'SLOT_TAKEN' };
+    }, 'conflict');
+    if (outcome === 'conflict') return lostRace();
     if (args.reservationUid) await db.run(sql`DELETE FROM slot_reservation WHERE uid = ${args.reservationUid}`);
     // The booking is committed — burn the link (#110). AFTER the write, never
     // before: burning first would kill the link on every SLOT_TAKEN and strand
@@ -1483,14 +1490,14 @@ export async function createBooking(
       for (const attendee of insertAdditionalAttendees) await tx.execute(attendee);
       return false;
     });
-    if (conflicted) return { ok: false, reason: 'SLOT_TAKEN' };
+    if (conflicted) return lostRace();
     if (args.reservationUid) await db.run(sql`DELETE FROM slot_reservation WHERE uid = ${args.reservationUid}`);
     // Committed — burn the link (#110), same ordering as the SQLite branch.
     if (live) await consumeOneOffLink(db, live.id, bookingId);
     return { ok: true, booking: await withCalendarText(db, record), manageToken: token };
   } catch (err) {
     if (isExclusionViolation(err) || isUniqueViolation(err)) {
-      return { ok: false, reason: 'SLOT_TAKEN' };
+      return lostRace();
     }
     throw err;
   }
@@ -1517,8 +1524,7 @@ export function attendeeWithoutAddress(
 ): string | null {
   for (const [index, attendee] of [invitee, ...(additional ?? [])].entries()) {
     if (!normalizeAttendeeEmail(attendee?.email)) return 'Every attendee needs an email address.';
-    if (!isBookingEmail(attendee.email))
-      return index === 0 ? 'Enter a valid attendee email address.' : `attendees[${index}].email: Invalid email`;
+    if (!isBookingEmail(attendee.email)) return `attendees[${index}].email: Invalid email`;
   }
   return null;
 }
@@ -1546,8 +1552,9 @@ async function findBookingByIdempotencyKey(
   db: Db,
   accountId: string,
   key: string,
-): Promise<{ record: BookingRecord } | undefined> {
+): Promise<{ record: BookingRecord; eventTypeId: string | null } | undefined> {
   const row = await db.get<{
+    event_type_id: string | null;
     uid: string;
     status: string;
     title: string;
@@ -1560,7 +1567,7 @@ async function findBookingByIdempotencyKey(
     att_email: string | null;
     att_tz: string | null;
   }>(
-    sql`SELECT b.uid, b.status, b.title, b.calendar_description, b.start_ms, b.end_ms,
+    sql`SELECT b.event_type_id, b.uid, b.status, b.title, b.calendar_description, b.start_ms, b.end_ms,
                m.handle AS host_handle, m.display_name AS host_name,
                a.name AS att_name, a.email AS att_email, a.time_zone AS att_tz
         FROM booking b
@@ -1571,6 +1578,7 @@ async function findBookingByIdempotencyKey(
   );
   if (!row) return undefined;
   return {
+    eventTypeId: row.event_type_id,
     record: {
       uid: row.uid,
       status: row.status,

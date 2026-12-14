@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { HttpException, Logger, type ArgumentsHost } from "@nestjs/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApiKey, createDb, migrate, seed, sql, type Db } from "@slate/db";
+import { createApiKey, createDb, hashApiValue, migrate, seed, sql, type Db } from "@slate/db";
 import { InMemoryCalendarProvider } from "@slate/calendar";
 import { loadServerEnv } from "@slate/config/env";
 import { BookingNotifier, NoopEmailProvider } from "@slate/notifications";
@@ -20,6 +20,7 @@ import {
 import { CalV2Service } from "./cal-v2.service";
 import { CalV2PilotService } from "./cal-v2-pilot.service";
 import { EmailEffects } from "./email-effects";
+import { stableStringify } from "./stable-stringify";
 
 const ENV = loadServerEnv({ NODE_ENV: "test" } as NodeJS.ProcessEnv);
 const unusedHostProvider: AuthProvider = {
@@ -129,6 +130,8 @@ describe("Cal-compatible v2 R1 contract", () => {
   });
 
   afterEach(async () => {
+    // Let the booking's asynchronous outbox writes finish before closing SQLite.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     await db.close();
   });
 
@@ -185,22 +188,115 @@ describe("Cal-compatible v2 R1 contract", () => {
     expect(Object.values(response.data).flat().length).toBeGreaterThan(0);
   });
 
-  it("identifies the malformed guest on both v2 writes before claiming a key", async () => {
+  it("indexes invalid new addresses and allows correction with the same key", async () => {
+    const body = {
+      eventTypeId: introEventTypeId,
+      start: await firstStart(),
+      attendee: { name: "Sam", email: "sam@example.org", timeZone: "UTC" },
+      bookingFieldsResponses: { company: "Example" },
+    };
     const guests = ["ok@example.org", "bad@example-.org"];
     const issue = { message: "Invalid guest email." };
     await expect(
       controller.book(request, CAL_V2_BOOKINGS_VERSION, "bad-create", {
-        eventTypeId: introEventTypeId,
-        start: await firstStart(),
-        attendee: { name: "Sam", email: "sam@example.org", timeZone: "UTC" },
-        guests,
+        ...body,
+        attendee: { ...body.attendee, email: "sam@example-.org" },
       }),
-    ).rejects.toMatchObject({ issues: [{ ...issue, path: ["guests", 1] }] });
+    ).rejects.toMatchObject({
+      issues: [{ path: ["attendee", "email"], message: "Invalid attendee email." }],
+    });
     await expect(
-      controller.addGuests(request, CAL_V2_GUESTS_VERSION, "bad-add", "unused", {
-        guests: guests.map((email) => ({ email })),
+      controller.book(request, CAL_V2_BOOKINGS_VERSION, "bad-create", { ...body, guests }),
+    ).rejects.toMatchObject({ issues: [{ ...issue, path: ["guests", 1] }] });
+    const created = await controller.book(request, CAL_V2_BOOKINGS_VERSION, "bad-create", body);
+    const add = (emails: string[]) =>
+      controller.addGuests(request, CAL_V2_GUESTS_VERSION, "bad-add", created.data.uid, {
+        guests: emails.map((email) => ({ email })),
+      });
+    await expect(add(guests)).rejects.toMatchObject({
+      issues: [{ ...issue, path: ["guests", 1, "email"] }],
+    });
+    expect((await add(["correct@example.org"])).data.guests).toEqual(["correct@example.org"]);
+  });
+
+  it("replays a pre-validation create using the original defaults and rejects a changed hash", async () => {
+    const body = {
+      eventTypeId: introEventTypeId,
+      start: await firstStart(),
+      attendee: { name: "Sam", email: "sam@example.org", timeZone: "UTC" },
+      bookingFieldsResponses: { company: "Example" },
+      guests: ["guest@example.org"],
+    };
+    const created = await controller.book(request, CAL_V2_BOOKINGS_VERSION, "legacy", body);
+    const legacy = {
+      ...body,
+      attendee: { ...body.attendee, email: "sam@example-.org" },
+      guests: ["guest@example-.org"],
+    };
+    // Emulate a stored response and digest from before mailbox validation.
+    const digest = hashApiValue(
+      stableStringify({
+        ...legacy,
+        attendee: { ...legacy.attendee, language: "en" },
+        metadata: {},
       }),
-    ).rejects.toMatchObject({ issues: [{ ...issue, path: ["guests", 1, "email"] }] });
+    );
+    await db.run(
+      sql`UPDATE booking SET status = 'cancelled',
+            metadata = json_set(replace(metadata, '@example.org', '@example-.org'),
+                                '$._idempotency.requestHash', ${digest})
+          WHERE uid = ${created.data.uid}`,
+    );
+    const retry = await controller.book(request, CAL_V2_BOOKINGS_VERSION, "legacy", legacy);
+    expect(retry.data).toMatchObject({
+      uid: created.data.uid,
+      status: created.data.status,
+      attendees: [{ email: legacy.attendee.email }],
+      guests: legacy.guests,
+    });
+    await expect(
+      controller.book(request, CAL_V2_BOOKINGS_VERSION, "legacy", { ...legacy, guests: [] }),
+    ).rejects.toMatchObject({ status: 409 });
+    await db.run(
+      sql`UPDATE booking SET event_type_id = ${teamEventTypeId} WHERE uid = ${created.data.uid}`,
+    );
+    await expect(
+      controller.book(request, CAL_V2_BOOKINGS_VERSION, "legacy", legacy),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("replays a legacy guest addition and skips existing addresses even on a new request", async () => {
+    const created = await controller.book(request, CAL_V2_BOOKINGS_VERSION, undefined, {
+      eventTypeId: introEventTypeId,
+      start: await firstStart(),
+      attendee: { name: "Sam", email: "sam@example.org", timeZone: "UTC" },
+      bookingFieldsResponses: { company: "Example" },
+    });
+    const uid = created.data.uid;
+    const add = (key: string | undefined, ...emails: string[]) =>
+      controller.addGuests(request, CAL_V2_GUESTS_VERSION, key, uid, {
+        guests: emails.map((email) => ({ email })),
+      });
+    await add("legacy-add", "guest@example.org");
+    const email = "guest@example-.org";
+    const digest = hashApiValue(stableStringify({ guests: [{ email }] }));
+    await db.run(
+      sql`UPDATE api_idempotency SET request_hash = ${digest},
+            response_body = replace(response_body, 'guest@example.org', ${email})
+          WHERE path = ${`/v2/bookings/${uid}/guests`}`,
+    );
+    // Replay must work even if the current guest list no longer contains it.
+    expect((await add("legacy-add", email)).data.guests).toEqual([email]);
+    await expect(add("legacy-add", "other@example-.org")).rejects.toMatchObject({ status: 409 });
+    await db.run(
+      sql`UPDATE booking_guest SET email = ${email}, email_normalized = ${email}
+          WHERE booking_id = (SELECT id FROM booking WHERE uid = ${uid})`,
+    );
+    await expect(add(undefined, email, "new@example-.org")).rejects.toMatchObject({
+      issues: [{ path: ["guests", 1, "email"] }],
+    });
+    const result = await add(undefined, email.toUpperCase(), "new@example.org");
+    expect([...result.data.guests].sort()).toEqual([email, "new@example.org"]);
   });
 
   it("returns exact booking fields, persists every guest, and omits REST startTime/endTime aliases", async () => {
