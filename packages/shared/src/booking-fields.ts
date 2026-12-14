@@ -42,6 +42,47 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Permissive international phone: optional +, digits/spaces/dashes/parens, 7–20 digits.
 const PHONE_RE = /^\+?[0-9()\s-]{7,20}$/;
 
+// Shared runtime targets ES without Node or DOM type dependencies.
+function utf8Length(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    if (code >= 0xd800 && code <= 0xdfff) return Infinity;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/** One bare mailbox for a booking or calendar invitation. Keep tags and case intact.
+ *  Some API contracts also apply their own stricter email syntax. */
+export function isBookingEmail(value: unknown): boolean {
+  if (typeof value !== 'string' || /[\r\n]/.test(value)) return false;
+  const address = value.trim();
+  if (address.length > 1024 || /[\s\p{Cc}\p{Cf}]/u.test(address)) return false;
+  const [local, domain, extra] = address.split('@');
+  if (!local || !domain || extra !== undefined || utf8Length(local) > 64) return false;
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (/[(),:;<>"[\]\\]/.test(local)) return false;
+  if (!/^[\p{L}\p{M}\p{N}.-]+$/u.test(domain)) return false;
+  // WHATWG host parsing performs IDNA conversion in Node and the browser.
+  // Limit the input to domain characters first. No URL is ever fetched.
+  let ascii = domain;
+  if (/[^\p{ASCII}]|(?:^|\.)xn--/iu.test(domain)) {
+    try {
+      const { URL } = globalThis as typeof globalThis & { URL: new (url: string) => { hostname: string } };
+      ascii = new URL(`https://${domain}`).hostname;
+    } catch {
+      return false;
+    }
+  }
+  if (utf8Length(local) + 1 + ascii.length > 254) return false;
+  const labels = ascii.split('.');
+  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return false;
+  return labels.every(
+    (label) => /^[a-z0-9][a-z0-9-]{0,62}$/i.test(label) && !label.endsWith('-'),
+  );
+}
+
 /** Validate a phone value → null if OK, else an error message. Empty is OK (required-ness is separate). */
 export function phoneValidator(value: string): string | null {
   const v = value.trim();
@@ -63,8 +104,8 @@ export function parseGuests(value: string): string[] {
 export function guestsValidator(value: string): string | null {
   const guests = parseGuests(value);
   if (guests.length === 0) return null;
-  const bad = guests.filter((e) => !EMAIL_RE.test(e));
-  return bad.length === 0 ? null : `Not a valid email: ${bad[0]}`;
+  const bad = guests.find((email) => !isBookingEmail(email));
+  return bad ? `Not a valid email: ${bad}` : null;
 }
 
 /** Dispatch a field value to its type validator (only phone/guests have extra rules). */

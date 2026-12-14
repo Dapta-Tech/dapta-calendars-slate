@@ -258,6 +258,18 @@ describe('the intake form starts from the prefill', () => {
     expect(el.querySelector('.bp-error')).toBeNull();
     expect(valueOf(el, 'input[name="email"]')).toBe('sam@');
   });
+
+  it('flags a malformed domain inline and lets the visitor correct it without losing their answers', async () => {
+    const el = await mount({ ...PREFILL, email: 'sam@example-.com' });
+    await pickTime(el);
+    await act(async () => el.querySelector<HTMLFormElement>('form')!.requestSubmit());
+    expect(actions.bookAction).not.toHaveBeenCalled();
+    expect(el.querySelector('[role="alert"]')?.textContent).toMatch(/valid email/i);
+    await act(async () => type(el, 'input[name="email"]', 'Sam+demo@sub.example.test'));
+    const sent = await confirm(el);
+    expect(sent.email).toBe('Sam+demo@sub.example.test');
+    expect(sent.answer_company).toBe('Example Co');
+  });
 });
 
 describe('the custom questions fill once the page knows them', () => {

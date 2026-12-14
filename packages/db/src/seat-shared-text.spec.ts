@@ -670,6 +670,31 @@ describe('a booking whose calendar event has others on it is shared from the sta
     expect((await stored(one.uid)).seated).toBeNull();
   });
 
+  it('keeps existing legacy addresses idempotent without inviting them again', async () => {
+    const one = await book([]);
+    const email = 'legacy@xn--a.example';
+    await db.run(sql`UPDATE booking_attendee SET email = ${email}, email_normalized = ${email}
+      WHERE booking_id = (SELECT id FROM booking WHERE uid = ${one.uid})`);
+    expect(await addAttendeeToBooking(db, one.uid, accountId, { name: 'Old', email, timeZone: 'UTC' }))
+      .toEqual({ ok: true, added: false });
+    expect(await addGuestsToBooking(db, { accountId, uid: one.uid, guests: [{ email }] }))
+      .toEqual({ ok: true, added: 0 });
+    expect((await stored(one.uid)).seated).toBeNull();
+  });
+
+  it('rejects a malformed additional address without partially adding people or rewriting the event', async () => {
+    const one = await book([]);
+    const bad = 'two@example.com,three@example.com';
+    const good = "O'Neil+one@Sub.Example.technology";
+    expect(await addAttendeeToBooking(db, one.uid, accountId, { name: 'Two', email: bad, timeZone: 'UTC' }))
+      .toEqual({ ok: false, reason: 'INVALID' });
+    expect(await addGuestsToBooking(db, { accountId, uid: one.uid, guests: [{ email: good }, { email: bad }] }))
+      .toEqual({ ok: false, reason: 'INVALID' });
+    expect((await stored(one.uid)).seated).toBeNull();
+    expect(await addGuestsToBooking(db, { accountId, uid: one.uid, guests: [{ email: good }] }))
+      .toEqual({ ok: true, added: 1 });
+  });
+
   it('the team path refuses a blank attendee address too', async () => {
     const team = await createEventType(db, accountId, null, {
       slug: 'team-blank',

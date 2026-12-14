@@ -20,6 +20,7 @@ import { CalendarEffects } from './calendar-effects';
 import { DaptaSyncEffects } from './dapta-sync.effects';
 import { EmailEffects } from './email-effects';
 import { BookingService } from './booking.service';
+import { PublicController } from './public.controller';
 import { AdminService } from './admin.service';
 import { OutboxWorker } from './outbox.worker';
 
@@ -210,6 +211,29 @@ describe('booking lifecycle notifications (B2-B6, end-to-end via the outbox)', (
     expect(allTo.sort()).toEqual(['alex@dapta.test', 'sam@example.com']);
   });
 
+  it('refuses malformed booking destinations before storing the booking or queuing mail', async () => {
+    const controller = new PublicController(booking);
+    const startUtc = await firstSlotUtc('intro-call');
+    const attendee = { name: 'Sam', email: 'sam@example-.com', timeZone: 'UTC' };
+    const body = { slug: 'intro-call', startUtc, attendee, answers: { company: 'Acme' } };
+    const before = await db.get(sql`SELECT COUNT(*) AS n FROM booking`);
+    const refusal = { status: 400, response: { message: expect.stringMatching(/email/i) } };
+    await expect(
+      controller.book({ ...body, accountCode: 'acme', handle: 'alex-rivera' }),
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      controller.teamBook('acme', 'sales', {
+        slug: 'team-demo',
+        startUtc,
+        attendee: { ...attendee, email: 'sam@' } as never,
+      }),
+    ).rejects.toMatchObject(refusal);
+    expect(await admin.hostCreate(principal, body, 'acme')).toMatchObject({ ok: false, reason: 'INVALID' });
+    await settle();
+    expect(await db.get(sql`SELECT COUNT(*) AS n FROM booking`)).toEqual(before);
+    expect(await listOutbox(db, { kind: 'email' })).toHaveLength(0);
+  });
+
   it('B4: team booking returns a manage link AND sends a confirmation email', async () => {
     const teamAvail = await booking.teamAvailability(
       'acme',
@@ -219,17 +243,19 @@ describe('booking lifecycle notifications (B2-B6, end-to-end via the outbox)', (
       new Date(Date.now() + 10 * 86_400_000).toISOString(),
     );
     const slot = teamAvail!.slots[0]!.startUtc;
+    const address = "Sam.O'Neil+booking@Sub.Example.test";
 
     const out = await booking.teamBook('acme', 'sales', {
       slug: 'team-demo',
       startUtc: slot,
-      attendee: { name: 'Sam', email: 'sam@example.com', timeZone: 'UTC' },
+      attendee: { name: 'Sam', email: ` ${address} `, timeZone: 'UTC' },
     });
     if ('error' in out) throw new Error(`teamBook failed: ${out.error}`);
     expect(out.manageUrl).toBeTruthy(); // B4: token no longer discarded
     await drain();
     const confs = email.sent.filter((m) => m.subject.startsWith('Confirmed:'));
     expect(confs).toHaveLength(1);
+    expect(confs[0]!.to).toEqual([address]);
     expect(confs[0]!.text).toContain(out.manageUrl!);
   });
 

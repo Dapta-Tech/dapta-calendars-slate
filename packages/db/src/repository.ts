@@ -23,6 +23,7 @@ import {
   type Interval,
 } from '@slate/engine';
 import type { CalendarProvider } from '@slate/calendar';
+import { isBookingEmail } from '@slate/shared';
 import { normalizeEventTracking, type EventTracking } from '@slate/types';
 import type { Db } from './client';
 import { loadExternalBusy } from './calendar-refs';
@@ -1260,7 +1261,7 @@ export async function createBooking(
           .filter((attendee) => !held.has(normalizeAttendeeEmail(attendee.email)))
           .map(
             (attendee, i) => sql`INSERT INTO booking_attendee (id, booking_id, name, email, email_normalized, time_zone, phone, notes, language, created_at)
-            VALUES (${randomUUID()}, ${existing.id}, ${attendee.name}, ${attendee.email},
+            VALUES (${randomUUID()}, ${existing.id}, ${attendee.name}, ${attendee.email.trim()},
               ${normalizeAttendeeEmail(attendee.email)},
               ${attendee.timeZone}, ${attendee.phone ?? null}, ${attendee.notes ?? null},
               ${attendee.language ?? null}, ${seatTime + i})`,
@@ -1408,7 +1409,7 @@ export async function createBooking(
       ${additionalAttendees.length > 0 ? 1 : null}, ${now}, ${now})`;
   const insertAttendee = sql`
     INSERT INTO booking_attendee (id, booking_id, name, email, email_normalized, time_zone, phone, notes, language, created_at)
-    VALUES (${attendeeId}, ${bookingId}, ${args.attendee.name}, ${args.attendee.email},
+    VALUES (${attendeeId}, ${bookingId}, ${args.attendee.name}, ${args.attendee.email.trim()},
       ${normalizeAttendeeEmail(args.attendee.email)},
       ${args.attendee.timeZone}, ${args.attendee.phone ?? null}, ${args.attendee.notes ?? null},
       ${args.attendee.language ?? null}, ${now})`;
@@ -1418,7 +1419,7 @@ export async function createBooking(
   const insertAdditionalAttendees = additionalAttendees.map(
     (attendee, i) => sql`
       INSERT INTO booking_attendee (id, booking_id, name, email, email_normalized, time_zone, phone, notes, language, created_at)
-      VALUES (${randomUUID()}, ${bookingId}, ${attendee.name}, ${attendee.email},
+      VALUES (${randomUUID()}, ${bookingId}, ${attendee.name}, ${attendee.email.trim()},
         ${normalizeAttendeeEmail(attendee.email)},
         ${attendee.timeZone}, ${attendee.phone ?? null}, ${attendee.notes ?? null},
         ${attendee.language ?? null}, ${now + 1 + i})`,
@@ -1507,17 +1508,19 @@ async function withCalendarText(db: Db, record: BookingRecord): Promise<BookingR
 }
 
 /**
- * Refuses an attendee with no address once normalized (empty or blank): they
- * are nobody to `peopleOn`, so no seat count, cap or dedupe would see them and
- * the same request could take seats without end. Null when every one has one.
+ * Validate every destination before dedupe, seat allocation or calendar writes.
+ * Blank addresses also bypass the people count, so keep their existing error.
  */
 export function attendeeWithoutAddress(
   invitee: { email: string },
   additional: ReadonlyArray<{ email: string }> | undefined,
 ): string | null {
-  return [invitee, ...(additional ?? [])].some((attendee) => normalizeAttendeeEmail(attendee.email) === '')
-    ? 'Every attendee needs an email address.'
-    : null;
+  for (const [index, attendee] of [invitee, ...(additional ?? [])].entries()) {
+    if (!normalizeAttendeeEmail(attendee?.email)) return 'Every attendee needs an email address.';
+    if (!isBookingEmail(attendee.email))
+      return index === 0 ? 'Enter a valid attendee email address.' : `attendees[${index}].email: Invalid email`;
+  }
+  return null;
 }
 
 /**

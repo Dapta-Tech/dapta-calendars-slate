@@ -100,6 +100,11 @@ describe('createHostEvent (SQLite)', () => {
     offHours = d.getTime();
   });
 
+  it('refuses an invalid international domain before creating calendar invitations', async () => {
+    const result = await createHostEvent(db, args({ attendees: ['a@example.org', 'b@xn--a.example'] }));
+    expect(result).toMatchObject({ ok: false, reason: 'INVALID' });
+  });
+
   it('stores a booking with no event type, its own title and body, any time and length, seated', async () => {
     const out = await createHostEvent(db, args({ description: 'Chapter 3' }));
     expect(out).toMatchObject({ ok: true, replayed: false, overridden: [], calendarChecked: true });
@@ -273,7 +278,7 @@ describe('createHostEvent (SQLite)', () => {
 
   it('replays a repeated key and refuses it with other arguments', async () => {
     const first = await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h1' }));
-    const again = await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h1' }));
+    const again = await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h1', attendees: ['legacy@xn--a.example'] }));
     expect(again).toMatchObject({ ok: true, replayed: true, uid: (first as { uid: string }).uid });
     expect(await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h2', startMs: offHours + 8 * HOUR, endMs: offHours + 9 * HOUR })))
       .toEqual({ ok: false, reason: 'IDEMPOTENCY_KEY_REUSED' });

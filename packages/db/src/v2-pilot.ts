@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CalendarProvider } from '@slate/calendar';
 import { generateManageToken } from '@slate/engine';
+import { isBookingEmail } from '@slate/shared';
 import type { Db } from './client';
 import { sql } from './client';
 import { loadExternalBusy } from './calendar-refs';
@@ -374,7 +375,7 @@ export async function addGuestsToBooking(
     }
   | { ok: false; reason: 'NOT_FOUND' | 'GONE' | 'LIMIT_EXCEEDED' | 'INVALID' }
 > {
-  if (args.guests.some((guest) => normalizeAttendeeEmail(guest.email) === '')) return { ok: false, reason: 'INVALID' };
+  if (args.guests.some((guest) => typeof guest?.email !== 'string' || !guest.email.trim())) return { ok: false, reason: 'INVALID' };
   const booking = await db.get<{
     id: string;
     status: string;
@@ -406,23 +407,25 @@ export async function addGuestsToBooking(
     const normalized = normalizeAttendeeEmail(guest.email);
     if (!byEmail.has(normalized)) byEmail.set(normalized, guest);
   }
-  type Plan = { kind: 'gone' } | { kind: 'limit' } | { kind: 'add'; guests: Array<(typeof args.guests)[number]> };
+  type Plan = { kind: 'gone' } | { kind: 'limit' } | { kind: 'invalid' } | { kind: 'add'; guests: Array<(typeof args.guests)[number]> };
   const plan = (row: { status: string; metadata: unknown } | undefined, taken: ReadonlyArray<{ email: string }>): Plan => {
     if (!row || (row.status !== 'accepted' && row.status !== 'pending')) return { kind: 'gone' };
     const people = peopleOn(taken, row.metadata);
     const unique = [...byEmail.entries()].filter(([email]) => !people.has(email)).map(([, guest]) => guest);
+    if (args.guests.some((guest) => !people.has(normalizeAttendeeEmail(guest.email)) && !isBookingEmail(guest.email)))
+      return { kind: 'invalid' };
     if (unique.length > 0 && people.size + unique.length > limit) return { kind: 'limit' };
     return { kind: 'add', guests: unique };
   };
   const insertGuest = (guest: (typeof args.guests)[number]) =>
     sql`INSERT INTO booking_guest
           (id, booking_id, email, email_normalized, name, time_zone, created_at)
-        VALUES (${randomUUID()}, ${booking.id}, ${guest.email},
+        VALUES (${randomUUID()}, ${booking.id}, ${guest.email.trim()},
           ${normalizeAttendeeEmail(guest.email)}, ${guest.name ?? null},
           ${guest.timeZone ?? null}, ${Date.now()})
         ON CONFLICT (booking_id, email_normalized) DO NOTHING
         RETURNING id`;
-  type Result = { kind: 'gone' } | { kind: 'limit' } | { kind: 'added'; added: number };
+  type Result = { kind: 'gone' } | { kind: 'limit' } | { kind: 'invalid' } | { kind: 'added'; added: number };
   let result: Result;
   if (db.dialect === 'sqlite') {
     result = db.sqlite!.txn<Result>(() => {
@@ -452,6 +455,7 @@ export async function addGuestsToBooking(
     });
   }
   if (result.kind === 'gone') return { ok: false, reason: 'GONE' };
+  if (result.kind === 'invalid') return { ok: false, reason: 'INVALID' };
   if (result.kind === 'limit') return { ok: false, reason: 'LIMIT_EXCEEDED' };
   const added = result.added;
   if (added === 0) return { ok: true, added };
@@ -525,8 +529,8 @@ export async function addAttendeeToBooking(
     phone?: string;
   },
 ): Promise<{ ok: true; added: boolean } | { ok: false; reason: 'NOT_FOUND' | 'GONE' | 'LIMIT_EXCEEDED' | 'INVALID' }> {
+  if (typeof attendee?.email !== 'string' || !attendee.email.trim()) return { ok: false, reason: 'INVALID' };
   const email = normalizeAttendeeEmail(attendee.email);
-  if (email === '') return { ok: false, reason: 'INVALID' };
   const booking = await db.get<{
     id: string;
     status: string;
@@ -550,15 +554,16 @@ export async function addAttendeeToBooking(
   const lockedRowSql = sql`SELECT status, metadata FROM booking WHERE id = ${booking.id}`;
   const insertAttendee = sql`INSERT INTO booking_attendee
         (id, booking_id, name, email, email_normalized, time_zone, phone, notes, created_at)
-      VALUES (${randomUUID()}, ${booking.id}, ${attendee.name}, ${attendee.email},
+      VALUES (${randomUUID()}, ${booking.id}, ${attendee.name}, ${attendee.email.trim()},
         ${email}, ${attendee.timeZone},
         ${attendee.phone ?? null}, ${attendee.notes ?? null}, ${Date.now()})`;
   const markShared = markSharedSql(booking.id, sharedFallbackTitle(booking.event_name, booking.host_locale));
-  type Plan = 'gone' | 'limit' | 'present' | 'add';
+  type Plan = 'gone' | 'limit' | 'present' | 'invalid' | 'add';
   const plan = (row: { status: string; metadata: unknown } | undefined, taken: ReadonlyArray<{ email: string }>): Plan => {
     if (!row || !live(row.status)) return 'gone';
     const people = peopleOn(taken, row.metadata);
     if (people.has(email)) return 'present';
+    if (!isBookingEmail(attendee.email)) return 'invalid';
     return people.size + 1 > limit ? 'limit' : 'add';
   };
   let outcome: Plan;
@@ -588,6 +593,7 @@ export async function addAttendeeToBooking(
   }
   if (outcome === 'gone') return { ok: false, reason: 'GONE' };
   if (outcome === 'limit') return { ok: false, reason: 'LIMIT_EXCEEDED' };
+  if (outcome === 'invalid') return { ok: false, reason: 'INVALID' };
   if (outcome === 'present') return { ok: true, added: false };
   await renderShared(db, uid, booking);
   return { ok: true, added: true };

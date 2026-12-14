@@ -185,6 +185,24 @@ describe("Cal-compatible v2 R1 contract", () => {
     expect(Object.values(response.data).flat().length).toBeGreaterThan(0);
   });
 
+  it("identifies the malformed guest on both v2 writes before claiming a key", async () => {
+    const guests = ["ok@example.org", "bad@example-.org"];
+    const issue = { message: "Invalid guest email." };
+    await expect(
+      controller.book(request, CAL_V2_BOOKINGS_VERSION, "bad-create", {
+        eventTypeId: introEventTypeId,
+        start: await firstStart(),
+        attendee: { name: "Sam", email: "sam@example.org", timeZone: "UTC" },
+        guests,
+      }),
+    ).rejects.toMatchObject({ issues: [{ ...issue, path: ["guests", 1] }] });
+    await expect(
+      controller.addGuests(request, CAL_V2_GUESTS_VERSION, "bad-add", "unused", {
+        guests: guests.map((email) => ({ email })),
+      }),
+    ).rejects.toMatchObject({ issues: [{ ...issue, path: ["guests", 1, "email"] }] });
+  });
+
   it("returns exact booking fields, persists every guest, and omits REST startTime/endTime aliases", async () => {
     const response = await controller.book(
       request,
