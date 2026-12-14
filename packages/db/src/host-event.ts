@@ -306,8 +306,6 @@ export async function createHostEvent(
     return { ok: false, reason: 'INVALID', message: `The event must last at least ${HOST_EVENT_MIN_MINUTES} minutes.` };
   if (minutes > HOST_EVENT_MAX_MINUTES)
     return { ok: false, reason: 'INVALID', message: 'The event can last at most 24 hours.' };
-  if (args.attendees.some((address) => !isBookingEmail(address)))
-    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   const attendees = hostEventAttendees(args.attendees, member.email);
   if (attendees.length > HOST_EVENT_MAX_ATTENDEES)
     return { ok: false, reason: 'INVALID', message: `At most ${HOST_EVENT_MAX_ATTENDEES} attendees.` };
@@ -318,6 +316,8 @@ export async function createHostEvent(
     const prior = await replay();
     if (prior) return prior;
   }
+  if (args.attendees.some((address) => !isBookingEmail(address)))
+    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   /**
    * A refusal, unless a call with the same key made the event meanwhile: a
    * retry that raced its first attempt (a timed-out call keeps running while

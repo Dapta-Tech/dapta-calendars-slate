@@ -375,7 +375,7 @@ export async function addGuestsToBooking(
     }
   | { ok: false; reason: 'NOT_FOUND' | 'GONE' | 'LIMIT_EXCEEDED' | 'INVALID' }
 > {
-  if (args.guests.some((guest) => !isBookingEmail(guest?.email))) return { ok: false, reason: 'INVALID' };
+  if (args.guests.some((guest) => typeof guest?.email !== 'string' || !guest.email.trim())) return { ok: false, reason: 'INVALID' };
   const booking = await db.get<{
     id: string;
     status: string;
@@ -407,11 +407,13 @@ export async function addGuestsToBooking(
     const normalized = normalizeAttendeeEmail(guest.email);
     if (!byEmail.has(normalized)) byEmail.set(normalized, guest);
   }
-  type Plan = { kind: 'gone' } | { kind: 'limit' } | { kind: 'add'; guests: Array<(typeof args.guests)[number]> };
+  type Plan = { kind: 'gone' } | { kind: 'limit' } | { kind: 'invalid' } | { kind: 'add'; guests: Array<(typeof args.guests)[number]> };
   const plan = (row: { status: string; metadata: unknown } | undefined, taken: ReadonlyArray<{ email: string }>): Plan => {
     if (!row || (row.status !== 'accepted' && row.status !== 'pending')) return { kind: 'gone' };
     const people = peopleOn(taken, row.metadata);
     const unique = [...byEmail.entries()].filter(([email]) => !people.has(email)).map(([, guest]) => guest);
+    if (args.guests.some((guest) => !people.has(normalizeAttendeeEmail(guest.email)) && !isBookingEmail(guest.email)))
+      return { kind: 'invalid' };
     if (unique.length > 0 && people.size + unique.length > limit) return { kind: 'limit' };
     return { kind: 'add', guests: unique };
   };
@@ -423,7 +425,7 @@ export async function addGuestsToBooking(
           ${guest.timeZone ?? null}, ${Date.now()})
         ON CONFLICT (booking_id, email_normalized) DO NOTHING
         RETURNING id`;
-  type Result = { kind: 'gone' } | { kind: 'limit' } | { kind: 'added'; added: number };
+  type Result = { kind: 'gone' } | { kind: 'limit' } | { kind: 'invalid' } | { kind: 'added'; added: number };
   let result: Result;
   if (db.dialect === 'sqlite') {
     result = db.sqlite!.txn<Result>(() => {
@@ -453,6 +455,7 @@ export async function addGuestsToBooking(
     });
   }
   if (result.kind === 'gone') return { ok: false, reason: 'GONE' };
+  if (result.kind === 'invalid') return { ok: false, reason: 'INVALID' };
   if (result.kind === 'limit') return { ok: false, reason: 'LIMIT_EXCEEDED' };
   const added = result.added;
   if (added === 0) return { ok: true, added };
@@ -526,7 +529,7 @@ export async function addAttendeeToBooking(
     phone?: string;
   },
 ): Promise<{ ok: true; added: boolean } | { ok: false; reason: 'NOT_FOUND' | 'GONE' | 'LIMIT_EXCEEDED' | 'INVALID' }> {
-  if (!isBookingEmail(attendee?.email)) return { ok: false, reason: 'INVALID' };
+  if (typeof attendee?.email !== 'string' || !attendee.email.trim()) return { ok: false, reason: 'INVALID' };
   const email = normalizeAttendeeEmail(attendee.email);
   const booking = await db.get<{
     id: string;
@@ -555,11 +558,12 @@ export async function addAttendeeToBooking(
         ${email}, ${attendee.timeZone},
         ${attendee.phone ?? null}, ${attendee.notes ?? null}, ${Date.now()})`;
   const markShared = markSharedSql(booking.id, sharedFallbackTitle(booking.event_name, booking.host_locale));
-  type Plan = 'gone' | 'limit' | 'present' | 'add';
+  type Plan = 'gone' | 'limit' | 'present' | 'invalid' | 'add';
   const plan = (row: { status: string; metadata: unknown } | undefined, taken: ReadonlyArray<{ email: string }>): Plan => {
     if (!row || !live(row.status)) return 'gone';
     const people = peopleOn(taken, row.metadata);
     if (people.has(email)) return 'present';
+    if (!isBookingEmail(attendee.email)) return 'invalid';
     return people.size + 1 > limit ? 'limit' : 'add';
   };
   let outcome: Plan;
@@ -589,6 +593,7 @@ export async function addAttendeeToBooking(
   }
   if (outcome === 'gone') return { ok: false, reason: 'GONE' };
   if (outcome === 'limit') return { ok: false, reason: 'LIMIT_EXCEEDED' };
+  if (outcome === 'invalid') return { ok: false, reason: 'INVALID' };
   if (outcome === 'present') return { ok: true, added: false };
   await renderShared(db, uid, booking);
   return { ok: true, added: true };

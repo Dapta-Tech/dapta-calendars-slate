@@ -278,7 +278,7 @@ describe('createHostEvent (SQLite)', () => {
 
   it('replays a repeated key and refuses it with other arguments', async () => {
     const first = await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h1' }));
-    const again = await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h1' }));
+    const again = await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h1', attendees: ['legacy@xn--a.example'] }));
     expect(again).toMatchObject({ ok: true, replayed: true, uid: (first as { uid: string }).uid });
     expect(await createHostEvent(db, args({ idempotencyKey: 'k1', requestHash: 'h2', startMs: offHours + 8 * HOUR, endMs: offHours + 9 * HOUR })))
       .toEqual({ ok: false, reason: 'IDEMPOTENCY_KEY_REUSED' });

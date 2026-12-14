@@ -689,8 +689,6 @@ export async function createHostEventSeries(
   const rule: RecurrenceRule = { ...args.rule, weekdays: sortWeekdays(args.rule.weekdays) };
   const problem = seriesProblem(args.anchor, rule);
   if (problem) return { ok: false, reason: 'INVALID', message: problem };
-  if (args.attendees.some((address) => !isBookingEmail(address)))
-    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   const attendees = hostEventAttendees(args.attendees, member.email);
   if (attendees.length > HOST_EVENT_MAX_ATTENDEES)
     return { ok: false, reason: 'INVALID', message: `At most ${HOST_EVENT_MAX_ATTENDEES} attendees.` };
@@ -701,6 +699,8 @@ export async function createHostEventSeries(
     const prior = await replay();
     if (prior) return prior;
   }
+  if (args.attendees.some((address) => !isBookingEmail(address)))
+    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   const refuse = async (out: HostSeriesOutcome): Promise<HostSeriesOutcome> => (await replay()) ?? out;
 
   const now = args.now ?? Date.now();

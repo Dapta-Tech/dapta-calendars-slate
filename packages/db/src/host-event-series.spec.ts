@@ -215,7 +215,7 @@ describe('host event series (SQLite)', () => {
 
   it('a repeated key answers the same series; with other arguments it is refused', async () => {
     const a = ok(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h1' })));
-    const b = ok(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h1' })));
+    const b = ok(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h1', attendees: ['legacy@xn--a.example'] })));
     expect(b).toMatchObject({ replayed: true, seriesId: a.seriesId, firstUid: a.firstUid, occurrences: a.occurrences });
     expect(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h2' }))).toEqual({ ok: false, reason: 'IDEMPOTENCY_KEY_REUSED' });
     expect((await db.all(sql`SELECT id FROM host_event_series`)).length).toBe(1);
