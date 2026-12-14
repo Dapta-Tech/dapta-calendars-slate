@@ -20,7 +20,7 @@ import { isValidTimeZone } from "@slate/shared";
 import { z } from "zod";
 import { BookingService } from "./booking.service";
 import { CalendarEffects } from "./calendar-effects";
-import { CalV2Service, compatibilityId, v2Error } from "./cal-v2.service";
+import { CalV2Service, compatibilityId, guestEmailSchema, v2Error } from "./cal-v2.service";
 import { stableStringify } from "./stable-stringify";
 import { DB } from "./tokens";
 
@@ -63,7 +63,7 @@ const rescheduleSchema = z
 
 const guestSchema = z
   .object({
-    email: z.string().email(),
+    email: guestEmailSchema,
     name: z.string().min(1).max(200).optional(),
     timeZone: z
       .string()

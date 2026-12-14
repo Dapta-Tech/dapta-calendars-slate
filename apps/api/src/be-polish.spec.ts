@@ -152,6 +152,22 @@ describe('BE polish', () => {
       expect(res.attendees).toHaveLength(1);
     });
 
+    it('rejects malformed extra attendees on create and add, leaving the slot available for correction', async () => {
+      const body = { eventTypeId: introEtId, startUtc: await firstSlot(db), answers: { company: 'Acme' } };
+      const primary = { name: 'Sam', email: 'sam@example.com', timeZone: 'UTC' };
+      const bad = { name: 'Lee', email: 'lee@@example.com', timeZone: 'UTC' };
+      await expect(machine.book(req, undefined, { ...body, attendees: [primary, bad] }))
+        .rejects.toMatchObject({ status: 400, response: { message: 'attendees[1].email: Invalid email' } });
+      const guest = { ...bad, email: ' Lee+Team@Sub.Example.test ' };
+      const { uid } = await machine.book(req, undefined, { ...body, attendees: [primary, guest] });
+      await expect(machine.addAttendee(req, uid, { attendee: bad }))
+        .rejects.toMatchObject({ status: 400, response: { message: 'attendee.email: Invalid email' } });
+      const people = await db.all<{ email: string }>(
+        sql`SELECT email FROM booking_attendee WHERE booking_id = (SELECT id FROM booking WHERE uid = ${uid})`,
+      );
+      expect(people.map((p) => p.email).sort()).toEqual([guest.email.trim(), primary.email]);
+    });
+
     it('an unknown eventTypeId → 404 (not a crash)', async () => {
       await expect(
         machine.availability(req, {

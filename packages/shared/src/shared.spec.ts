@@ -18,7 +18,7 @@ import {
 } from './time';
 import { slugifyHandle, validateHandle } from './handle';
 import { t, en, es } from './i18n';
-import { phoneValidator, parseGuests, guestsValidator } from './booking-fields';
+import { phoneValidator, parseGuests, guestsValidator, isBookingEmail } from './booking-fields';
 import { validateDayRanges, copyRangesToDays, daysToBlocks, blocksToDays } from './availability';
 import { initials, matchTheme, widgetStyleVars, THEME_PRESETS } from './branding';
 
@@ -260,6 +260,22 @@ describe('booking-fields validators (H5)', () => {
     expect(parseGuests('A@x.com, a@x.com\n b@y.io')).toEqual(['a@x.com', 'b@y.io']);
     expect(guestsValidator('a@x.com, b@y.io')).toBeNull();
     expect(guestsValidator('a@x.com, nope')).toMatch(/valid email/);
+    expect(guestsValidator('a@x.com; b@bad-.test\nc@y.io')).toContain('b@bad-.test');
+  });
+  it.each([
+    'sam@', 'sam@@example.com', 'sam@local', 's am@example.com', 'sam..x@example.com',
+    '.sam@example.com', 'sam.@example.com', 'sam@-example.org', 'sam@example-.org',
+    'sam@example..org', 'sam@example.org,other', 'sam@example.org\r\nBcc:other@example.org',
+    'sam\u0000@example.org', 'sam@example.org\n', 'sam@foo_bar.test', 'sam@123.456',
+    `${'s'.repeat(65)}@example.com`, `sam@${'s'.repeat(64)}.test`,
+  ])('rejects malformed booking address %j', (address) => {
+    expect(isBookingEmail(address)).toBe(false);
+  });
+  it.each([
+    " O'Neil+tag@Sub-Domain.Example.technology ", 'sam@xn--bcher-kva.example',
+    'josé@bücher.example', 'sam%team@example.test', `${'x'.repeat(64)}@example.org`,
+  ])('accepts booking address %j', (address) => {
+    expect(isBookingEmail(address)).toBe(true);
   });
 });
 

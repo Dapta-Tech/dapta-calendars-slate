@@ -12,7 +12,7 @@ import {
   scopedIdempotencyKey,
   sql,
 } from "@slate/db";
-import { isValidTimeZone, zoneOffsetMinutes, zonedDayKey } from "@slate/shared";
+import { isBookingEmail, isValidTimeZone, zoneOffsetMinutes, zonedDayKey } from "@slate/shared";
 import { normalizeBookingUtm } from "@slate/types";
 import { z } from "zod";
 import { BookingService } from "./booking.service";
@@ -91,6 +91,12 @@ const metadataSchema = z
     "metadata must contain at most 50 keys.",
   );
 
+/** Both v2 guest shapes validate before any idempotency key is claimed. */
+export const guestEmailSchema = z
+  .string()
+  .email("Invalid guest email.")
+  .refine(isBookingEmail, "Invalid guest email.");
+
 const createBookingSchema = z
   .object({
     ...eventSelectorShape,
@@ -98,13 +104,13 @@ const createBookingSchema = z
     attendee: z
       .object({
         name: z.string().min(1).max(200),
-        email: z.string().email(),
+        email: z.string().email().refine(isBookingEmail, "Invalid attendee email."),
         timeZone: z.string().refine(isValidTimeZone, "Invalid IANA time zone."),
         phoneNumber: z.string().max(32).optional(),
         language: z.string().default("en"),
       })
       .strict(),
-    guests: z.array(z.string().email()).max(10).default([]),
+    guests: z.array(guestEmailSchema).max(10).default([]),
     bookingFieldsResponses: bookingFieldsResponsesSchema.default({}),
     metadata: metadataSchema.default({}),
     lengthInMinutes: z.number().int().positive().optional(),

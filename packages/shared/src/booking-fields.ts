@@ -42,6 +42,23 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Permissive international phone: optional +, digits/spaces/dashes/parens, 7–20 digits.
 const PHONE_RE = /^\+?[0-9()\s-]{7,20}$/;
 
+/** One bare mailbox for a booking or calendar invitation. Keep tags and case intact.
+ *  Some API contracts also apply their own stricter email syntax. */
+export function isBookingEmail(value: unknown): boolean {
+  if (typeof value !== 'string' || /[\r\n]/.test(value)) return false;
+  const address = value.trim();
+  if (address.length > 254 || /[\s\p{Cc}\p{Cf}]/u.test(address)) return false;
+  const [local, domain, extra] = address.split('@');
+  if (!local || !domain || extra !== undefined || local.length > 64) return false;
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (/[(),:;<>"[\]\\]/.test(local)) return false;
+  const labels = domain.split('.');
+  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return false;
+  return labels.every(
+    (label) => /^[\p{L}\p{N}][\p{L}\p{M}\p{N}-]{0,62}$/u.test(label) && !label.endsWith('-'),
+  );
+}
+
 /** Validate a phone value → null if OK, else an error message. Empty is OK (required-ness is separate). */
 export function phoneValidator(value: string): string | null {
   const v = value.trim();
@@ -63,8 +80,8 @@ export function parseGuests(value: string): string[] {
 export function guestsValidator(value: string): string | null {
   const guests = parseGuests(value);
   if (guests.length === 0) return null;
-  const bad = guests.filter((e) => !EMAIL_RE.test(e));
-  return bad.length === 0 ? null : `Not a valid email: ${bad[0]}`;
+  const bad = guests.find((email) => !isBookingEmail(email));
+  return bad ? `Not a valid email: ${bad}` : null;
 }
 
 /** Dispatch a field value to its type validator (only phone/guests have extra rules). */

@@ -289,10 +289,7 @@ export class MachineController {
     body: MachineBookingBody,
     idempotencyKey: string | undefined,
   ) {
-    // The team write path does not validate attendees itself (the public team
-    // route relies on the page's form). Checked here, as the personal path's
-    // `createBookingSchema` checks them, so an agent's bad email is a 400 that
-    // names the field rather than a booking nobody can be reached at.
+    // Apply the machine contract before replay so a 400 names the offending field.
     const attendees = machineAttendeesSchema.safeParse({ attendees: body.attendees });
     if (!attendees.success) throw invalidInput(attendees.error);
 
@@ -463,7 +460,7 @@ export class MachineController {
     if (!outcome.ok && outcome.reason === 'NOT_FOUND')
       throw new ForbiddenException({ error: 'FORBIDDEN', message: 'Not permitted.' });
     if (!outcome.ok && outcome.reason === 'INVALID')
-      throw new BadRequestException({ error: 'BAD_REQUEST', message: 'attendee name + email required' });
+      throw new BadRequestException({ error: 'BAD_REQUEST', message: 'attendee.email: Invalid email' });
     if (!outcome.ok && outcome.reason === 'LIMIT_EXCEEDED')
       throw new UnprocessableEntityException({ error: 'LIMIT_EXCEEDED', message: 'The booking has no room for more attendees.' });
     if (!outcome.ok) throw new GoneException({ error: 'GONE', message: 'booking is no longer active' });

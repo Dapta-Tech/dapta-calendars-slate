@@ -1208,7 +1208,7 @@ export async function createTeamBooking(
       ${additionalAttendees.length > 0 ? 1 : null}, ${now}, ${now})`;
   const insertAttendee = sql`
     INSERT INTO booking_attendee (id, booking_id, name, email, email_normalized, time_zone, phone, notes, created_at)
-    VALUES (${attendeeId}, ${bookingId}, ${args.attendee.name}, ${args.attendee.email},
+    VALUES (${attendeeId}, ${bookingId}, ${args.attendee.name}, ${args.attendee.email.trim()},
       ${normalizeAttendeeEmail(args.attendee.email)},
       ${args.attendee.timeZone}, ${args.attendee.phone ?? null}, ${args.attendee.notes ?? null}, ${now})`;
   // Extra attendees are written a millisecond apart, after the invitee, so
@@ -1217,7 +1217,7 @@ export async function createTeamBooking(
   const insertAdditionalAttendees = additionalAttendees.map(
     (attendee, i) => sql`
       INSERT INTO booking_attendee (id, booking_id, name, email, email_normalized, time_zone, phone, notes, created_at)
-      VALUES (${randomUUID()}, ${bookingId}, ${attendee.name}, ${attendee.email},
+      VALUES (${randomUUID()}, ${bookingId}, ${attendee.name}, ${attendee.email.trim()},
         ${normalizeAttendeeEmail(attendee.email)},
         ${attendee.timeZone}, ${attendee.phone ?? null}, ${attendee.notes ?? null}, ${now + 1 + i})`,
   );
