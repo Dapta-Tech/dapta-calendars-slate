@@ -263,6 +263,8 @@ describe('booking-fields validators (H5)', () => {
     expect(guestsValidator('a@x.com; b@bad-.test\nc@y.io')).toContain('b@bad-.test');
   });
   it.each([
+    'sam@xn--a.example', `sam@${'ü'.repeat(58)}.test`,
+    `${'a'.repeat(64)}@${('ü'.repeat(57) + '.').repeat(3)}test`,
     'sam@', 'sam@@example.com', 'sam@local', 's am@example.com', 'sam..x@example.com',
     '.sam@example.com', 'sam.@example.com', 'sam@-example.org', 'sam@example-.org',
     'sam@example..org', 'sam@example.org,other', 'sam@example.org\r\nBcc:other@example.org',
@@ -273,7 +275,7 @@ describe('booking-fields validators (H5)', () => {
   });
   it.each([
     " O'Neil+tag@Sub-Domain.Example.technology ", 'sam@xn--bcher-kva.example',
-    'josé@bücher.example', 'sam%team@example.test', `${'x'.repeat(64)}@example.org`, `${'é'.repeat(32)}@example.org`,
+    `sam@${'ü'.repeat(57)}.test`, 'josé@bücher.example', 'sam%team@example.test', `${'x'.repeat(64)}@example.org`, `${'é'.repeat(32)}@example.org`,
   ])('accepts booking address %j', (address) => {
     expect(isBookingEmail(address)).toBe(true);
   });

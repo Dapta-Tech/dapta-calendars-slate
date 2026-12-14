@@ -58,15 +58,28 @@ function utf8Length(text: string): number {
 export function isBookingEmail(value: unknown): boolean {
   if (typeof value !== 'string' || /[\r\n]/.test(value)) return false;
   const address = value.trim();
-  if (address.length > 254 || utf8Length(address) > 254 || /[\s\p{Cc}\p{Cf}]/u.test(address)) return false;
+  if (address.length > 1024 || /[\s\p{Cc}\p{Cf}]/u.test(address)) return false;
   const [local, domain, extra] = address.split('@');
   if (!local || !domain || extra !== undefined || utf8Length(local) > 64) return false;
   if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
   if (/[(),:;<>"[\]\\]/.test(local)) return false;
-  const labels = domain.split('.');
+  if (!/^[\p{L}\p{M}\p{N}.-]+$/u.test(domain)) return false;
+  // WHATWG host parsing performs IDNA conversion in Node and the browser.
+  // Limit the input to domain characters first. No URL is ever fetched.
+  let ascii = domain;
+  if (/[^\p{ASCII}]|(?:^|\.)xn--/iu.test(domain)) {
+    try {
+      const { URL } = globalThis as typeof globalThis & { URL: new (url: string) => { hostname: string } };
+      ascii = new URL(`https://${domain}`).hostname;
+    } catch {
+      return false;
+    }
+  }
+  if (utf8Length(local) + 1 + ascii.length > 254) return false;
+  const labels = ascii.split('.');
   if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return false;
   return labels.every(
-    (label) => /^[\p{L}\p{N}][\p{L}\p{M}\p{N}-]{0,62}$/u.test(label) && !label.endsWith('-'),
+    (label) => /^[a-z0-9][a-z0-9-]{0,62}$/i.test(label) && !label.endsWith('-'),
   );
 }
 

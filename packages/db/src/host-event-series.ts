@@ -17,6 +17,7 @@
  * overlapped; busy time on the connected calendar and holds are refused,
  * skipped or overridden as the host chooses, and the answer names the dates.
  */
+import { isBookingEmail } from '@slate/shared';
 import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import type { CalendarProvider } from '@slate/calendar';
@@ -688,6 +689,8 @@ export async function createHostEventSeries(
   const rule: RecurrenceRule = { ...args.rule, weekdays: sortWeekdays(args.rule.weekdays) };
   const problem = seriesProblem(args.anchor, rule);
   if (problem) return { ok: false, reason: 'INVALID', message: problem };
+  if (args.attendees.some((address) => !isBookingEmail(address)))
+    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   const attendees = hostEventAttendees(args.attendees, member.email);
   if (attendees.length > HOST_EVENT_MAX_ATTENDEES)
     return { ok: false, reason: 'INVALID', message: `At most ${HOST_EVENT_MAX_ATTENDEES} attendees.` };

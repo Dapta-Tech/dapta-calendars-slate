@@ -100,6 +100,11 @@ describe('createHostEvent (SQLite)', () => {
     offHours = d.getTime();
   });
 
+  it('refuses an invalid international domain before creating calendar invitations', async () => {
+    const result = await createHostEvent(db, args({ attendees: ['a@example.org', 'b@xn--a.example'] }));
+    expect(result).toMatchObject({ ok: false, reason: 'INVALID' });
+  });
+
   it('stores a booking with no event type, its own title and body, any time and length, seated', async () => {
     const out = await createHostEvent(db, args({ description: 'Chapter 3' }));
     expect(out).toMatchObject({ ok: true, replayed: false, overridden: [], calendarChecked: true });

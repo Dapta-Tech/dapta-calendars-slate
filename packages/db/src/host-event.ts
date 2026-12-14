@@ -16,6 +16,7 @@
  *    ignore (`allowConflicts`) is only what dCal does not own: busy time on
  *    the connected calendar and another caller's hold.
  */
+import { isBookingEmail } from '@slate/shared';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { isExclusionViolation } from '@slate/engine';
@@ -305,6 +306,8 @@ export async function createHostEvent(
     return { ok: false, reason: 'INVALID', message: `The event must last at least ${HOST_EVENT_MIN_MINUTES} minutes.` };
   if (minutes > HOST_EVENT_MAX_MINUTES)
     return { ok: false, reason: 'INVALID', message: 'The event can last at most 24 hours.' };
+  if (args.attendees.some((address) => !isBookingEmail(address)))
+    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   const attendees = hostEventAttendees(args.attendees, member.email);
   if (attendees.length > HOST_EVENT_MAX_ATTENDEES)
     return { ok: false, reason: 'INVALID', message: `At most ${HOST_EVENT_MAX_ATTENDEES} attendees.` };
