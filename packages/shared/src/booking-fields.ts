@@ -42,14 +42,25 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Permissive international phone: optional +, digits/spaces/dashes/parens, 7–20 digits.
 const PHONE_RE = /^\+?[0-9()\s-]{7,20}$/;
 
+// Shared runtime targets ES without Node or DOM type dependencies.
+function utf8Length(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    if (code >= 0xd800 && code <= 0xdfff) return Infinity;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
 /** One bare mailbox for a booking or calendar invitation. Keep tags and case intact.
  *  Some API contracts also apply their own stricter email syntax. */
 export function isBookingEmail(value: unknown): boolean {
   if (typeof value !== 'string' || /[\r\n]/.test(value)) return false;
   const address = value.trim();
-  if (address.length > 254 || /[\s\p{Cc}\p{Cf}]/u.test(address)) return false;
+  if (address.length > 254 || utf8Length(address) > 254 || /[\s\p{Cc}\p{Cf}]/u.test(address)) return false;
   const [local, domain, extra] = address.split('@');
-  if (!local || !domain || extra !== undefined || local.length > 64) return false;
+  if (!local || !domain || extra !== undefined || utf8Length(local) > 64) return false;
   if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
   if (/[(),:;<>"[\]\\]/.test(local)) return false;
   const labels = domain.split('.');

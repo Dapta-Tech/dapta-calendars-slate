@@ -757,7 +757,7 @@ export class CalV2Service {
 
     const internalMetadata = {
       _publicMetadata: input.metadata,
-      _guests: guests,
+      _guests: guests.map((email) => email.trim()),
       _primaryAttendee: {
         email: input.attendee.email,
         language: input.attendee.language,

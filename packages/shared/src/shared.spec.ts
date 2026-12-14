@@ -267,13 +267,13 @@ describe('booking-fields validators (H5)', () => {
     '.sam@example.com', 'sam.@example.com', 'sam@-example.org', 'sam@example-.org',
     'sam@example..org', 'sam@example.org,other', 'sam@example.org\r\nBcc:other@example.org',
     'sam\u0000@example.org', 'sam@example.org\n', 'sam@foo_bar.test', 'sam@123.456',
-    `${'s'.repeat(65)}@example.com`, `sam@${'s'.repeat(64)}.test`,
+    `${'s'.repeat(65)}@example.com`, `${'é'.repeat(33)}@example.org`, `sam@${'s'.repeat(64)}.test`,
   ])('rejects malformed booking address %j', (address) => {
     expect(isBookingEmail(address)).toBe(false);
   });
   it.each([
     " O'Neil+tag@Sub-Domain.Example.technology ", 'sam@xn--bcher-kva.example',
-    'josé@bücher.example', 'sam%team@example.test', `${'x'.repeat(64)}@example.org`,
+    'josé@bücher.example', 'sam%team@example.test', `${'x'.repeat(64)}@example.org`, `${'é'.repeat(32)}@example.org`,
   ])('accepts booking address %j', (address) => {
     expect(isBookingEmail(address)).toBe(true);
   });
