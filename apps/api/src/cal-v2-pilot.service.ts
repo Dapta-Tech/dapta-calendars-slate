@@ -456,6 +456,23 @@ export class CalV2PilotService {
       `${args.accountId}:${args.keyId}:${args.method}:${args.path}:${key}`,
     );
     const bodyHash = requestHash(args.request);
+    if (args.validateWrite) {
+      // A completed operation can predate today's validation. Never claim
+      // and delete a key for invalid input while another retry reads it.
+      const previous = await this.db.get<{
+        request_hash: string;
+        status_code: number | null;
+        response_body: unknown;
+      }>(
+        sql`SELECT request_hash, status_code, response_body FROM api_idempotency
+            WHERE namespace_hash = ${namespaceHash} AND expires_at > ${Date.now()} LIMIT 1`,
+      );
+      if (previous && previous.request_hash !== bodyHash)
+        v2Error(409, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key was already used with a different request.");
+      if (previous?.status_code != null)
+        return parseJsonColumn<T>(previous.response_body, null as T);
+      args.validateWrite();
+    }
     const claim = await claimApiIdempotency(this.db, {
       namespaceHash,
       accountId: args.accountId,
@@ -471,17 +488,6 @@ export class CalV2PilotService {
         "Idempotency-Key was already used with a different request.",
       );
     if (claim.statusCode != null) return claim.responseBody as T;
-    try {
-      args.validateWrite?.();
-    } catch (error) {
-      // A rejected input must leave the key available for a correction.
-      // Never remove another attempt's claim or a completed result.
-      if (claim.inserted)
-        await this.db.run(
-          sql`DELETE FROM api_idempotency WHERE id = ${claim.id} AND status_code IS NULL`,
-        );
-      throw error;
-    }
     const response = await operation(`v2:${namespaceHash}`);
     await completeApiIdempotency(this.db, claim.id, args.statusCode, response);
     return response;

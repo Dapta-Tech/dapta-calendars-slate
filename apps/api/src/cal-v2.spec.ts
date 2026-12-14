@@ -213,9 +213,11 @@ describe("Cal-compatible v2 R1 contract", () => {
       controller.addGuests(request, CAL_V2_GUESTS_VERSION, "bad-add", created.data.uid, {
         guests: emails.map((email) => ({ email })),
       });
+    const before = await db.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM api_idempotency`);
     await expect(add(guests)).rejects.toMatchObject({
       issues: [{ ...issue, path: ["guests", 1, "email"] }],
     });
+    expect(await db.get(sql`SELECT COUNT(*) AS n FROM api_idempotency`)).toEqual(before);
     expect((await add(["correct@example.org"])).data.guests).toEqual(["correct@example.org"]);
   });
 
@@ -448,6 +450,25 @@ describe("Cal-compatible v2 R1 contract", () => {
       sql`SELECT COUNT(*) AS count FROM booking WHERE uid = ${first.data.uid}`,
     );
     expect(Number(count?.count)).toBe(1);
+  });
+
+  it("keeps the winning request hash when two different bodies race for a booking key", async () => {
+    const start = await firstStart();
+    const create = (email: string) => controller.book(request, CAL_V2_BOOKINGS_VERSION, "racing-create", {
+      eventTypeId: introEventTypeId,
+      start,
+      attendee: { name: "Booking", email, timeZone: "UTC" },
+      bookingFieldsResponses: { company: "Example" },
+    });
+    const addresses = ["josé@bücher.example", "other@example.org"];
+    const results = await Promise.allSettled(addresses.map(create));
+    const winningIndex = results.findIndex(r => r.status === "fulfilled");
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(results[1 - winningIndex]).toMatchObject({ status: "rejected", reason: { status: 409 } });
+    const original = results[winningIndex]!;
+    if (original.status !== "fulfilled") throw new Error("Expected a winning booking");
+    expect(await create(addresses[winningIndex]!)).toEqual(original.value);
+    await expect(create(addresses[1 - winningIndex]!)).rejects.toMatchObject({ status: 409 });
   });
 
   it("reuses the original booking for the same idempotency key and rejects a changed request", async () => {

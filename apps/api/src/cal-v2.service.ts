@@ -93,7 +93,9 @@ const metadataSchema = z
 
 // Keep the original v2 syntax and defaults for hashing and replay. Only a
 // new write has to pass the current mailbox rules.
-export const guestEmailSchema = z.string().email("Invalid guest email.");
+const legacyMailbox = z.string().email();
+const replayableMailbox = (email: string) => isBookingEmail(email) || legacyMailbox.safeParse(email).success;
+export const guestEmailSchema = z.string().refine(replayableMailbox, "Invalid guest email.");
 
 export const newGuestEmailSchema = z.string().refine(isBookingEmail, "Invalid guest email.");
 
@@ -111,7 +113,7 @@ const createBookingSchema = z
     attendee: z
       .object({
         name: z.string().min(1).max(200),
-        email: z.string().email(),
+        email: z.string().refine(replayableMailbox, "Invalid attendee email."),
         timeZone: z.string().refine(isValidTimeZone, "Invalid IANA time zone."),
         phoneNumber: z.string().max(32).optional(),
         language: z.string().default("en"),
@@ -882,14 +884,26 @@ export class CalV2Service {
       v2Error(status, code, outcome.message);
     }
 
-    const response = await this.bookingResponse(accountId, outcome.uid);
-    if (storedKey)
-      await this.storeIdempotentResponse(
+    // The repository can return a concurrent winner as a success. Recheck
+    // the persisted event and request before using that result. Only the
+    // original writer may cache a response against its own metadata.
+    if (storedKey) {
+      const winner = await this.existingIdempotentBooking(
         accountId,
-        outcome.uid,
+        resolved.eventType.id,
+        storedKey,
         requestHash,
-        response,
       );
-    return response;
+      if (winner?.response)
+        return winner.response as Awaited<ReturnType<CalV2Service["bookingResponse"]>>;
+      if (winner && winner.uid !== outcome.uid)
+        return this.bookingResponse(accountId, winner.uid);
+      if (winner && !outcome.deduplicated) {
+        const response = await this.bookingResponse(accountId, winner.uid);
+        await this.storeIdempotentResponse(accountId, winner.uid, requestHash, response);
+        return response;
+      }
+    }
+    return this.bookingResponse(accountId, outcome.uid);
   }
 }
