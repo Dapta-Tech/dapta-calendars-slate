@@ -221,7 +221,7 @@ const answers = z
 
 // Let previously valid mailboxes reach the replay checks. Fresh writes
 // validate with isBookingEmail after looking up the original request.
-const bookingEmail = z.string().max(254).refine(replayableMailbox, 'Invalid booking email.').transform((email) => email.trim());
+const bookingEmail = z.string().max(254).refine(replayableMailbox, 'Invalid booking email.');
 
 const attendee = z.object({
   name: z.string().min(1).max(200),
@@ -1003,14 +1003,35 @@ const bookMeeting: ToolDef = {
     const storedKey = `mcp:${namespaceHash}`;
     const validEmail = isBookingEmail(args.attendee.email);
     const invalidEmail = () => new ToolFailure('INVALID_ARGUMENT', 'Invalid attendee email.');
-    // A fresh invalid request must not consume its key. An old booking can
-    // outlive the 24-hour response cache, so look for either replay source.
-    if (!validEmail) {
-      const prior = await deps.db.get(sql`SELECT 1 FROM api_idempotency
-        WHERE namespace_hash = ${namespaceHash} AND expires_at > ${Date.now()}
-        UNION ALL SELECT 1 FROM booking WHERE account_id = ${accountId}
-          AND idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`);
-      if (!prior) throw invalidEmail();
+    const matchingBooking = async () => {
+      const prior = await deps.db.get<{ uid: string; event_type_id: string; start_ms: number | string; email: string | null }>(
+        sql`SELECT b.uid, b.event_type_id, b.start_ms,
+                   (SELECT ba.email FROM booking_attendee ba WHERE ba.booking_id = b.id
+                      ORDER BY ba.created_at ASC, ba.id ASC LIMIT 1) AS email
+            FROM booking b
+            WHERE b.account_id = ${accountId}
+              AND b.idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`,
+      );
+      if (!prior) return null;
+      if (
+        prior.event_type_id !== resolved.eventType.id ||
+        Number(prior.start_ms) !== Date.parse(startUtc) ||
+        normalizeAttendeeEmail(prior.email) !== normalizeAttendeeEmail(args.attendee.email)
+      )
+        throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
+      return prior;
+    };
+    // A booking can outlive the response cache. Check it before claiming
+    // an expired namespace so a changed request cannot lock out the owner.
+    // Pin the same expiry boundary for the read and the claim.
+    const claimTime = Date.now();
+    const cached = await deps.db.get<{ request_hash: string }>(sql`SELECT request_hash FROM api_idempotency
+      WHERE namespace_hash = ${namespaceHash} AND expires_at > ${claimTime} LIMIT 1`);
+    if (cached && cached.request_hash !== requestHash)
+      throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
+    if (!cached) {
+      const prior = await matchingBooking();
+      if (!prior && !validEmail) throw invalidEmail();
     }
     const claim = await claimApiIdempotency(deps.db, {
       namespaceHash,
@@ -1018,6 +1039,7 @@ const bookMeeting: ToolDef = {
       apiKeyId: caller,
       method: 'MCP',
       path: 'book_meeting',
+      now: claimTime,
       requestHash,
     });
     if (claim.requestHash !== requestHash)
@@ -1055,17 +1077,8 @@ const bookMeeting: ToolDef = {
     // timed out or was cut off AFTER it committed, or by a twin running now.
     // The key is unique on bookings, for personal and team events alike.
     const bookedUnderKey = async (): Promise<ToolResult | null> => {
-      const prior = await deps.db.get<{ uid: string; start_ms: number; email: string | null }>(
-        sql`SELECT b.uid, b.start_ms,
-                   (SELECT ba.email FROM booking_attendee ba WHERE ba.booking_id = b.id
-                      ORDER BY ba.created_at ASC, ba.id ASC LIMIT 1) AS email
-            FROM booking b
-            WHERE b.account_id = ${accountId}
-              AND b.idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`,
-      );
+      const prior = await matchingBooking();
       if (!prior) return null;
-      if (Number(prior.start_ms) !== Date.parse(startUtc) || normalizeAttendeeEmail(prior.email) !== normalizeAttendeeEmail(args.attendee.email))
-        throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
       const b = await deps.calV2.bookingResponse(accountId, prior.uid);
       return finish({
         booking: {

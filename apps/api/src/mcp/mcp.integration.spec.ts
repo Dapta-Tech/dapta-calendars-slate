@@ -188,6 +188,15 @@ describe('public tools without a key', () => {
     expect(structured(await client.callTool({ name: 'book_meeting', arguments: invalid }))).toMatchObject({
       replayed: true, booking: { uid: first.booking.uid },
     });
+    // An expired response must not let a changed address claim the key.
+    await h.db.run(sql`UPDATE api_idempotency SET expires_at = 0
+      WHERE path = 'book_meeting' AND request_hash = ${hash(invalid.attendee.email)}`);
+    expect(errorText(await client.callTool({ name: 'book_meeting', arguments: invalid }))).toContain('IDEMPOTENCY_KEY_REUSED');
+    const changed = { ...args, attendee: { ...args.attendee, email: 'another@example.org' } };
+    expect(errorText(await client.callTool({ name: 'book_meeting', arguments: changed }))).toContain('IDEMPOTENCY_KEY_REUSED');
+    expect(structured(await client.callTool({ name: 'book_meeting', arguments: args }))).toMatchObject({
+      replayed: true, booking: { uid: first.booking.uid },
+    });
     const clash = errorText(
       await client.callTool({
         name: 'book_meeting',
