@@ -2636,7 +2636,7 @@ export const en: BookingMessages = {
       // Concurrent bookings — the host-facing switch (personal events only).
       concurrentBookings: {
         label: 'Allow bookings at the same time as my other events',
-        hint: 'Bookings of this event don’t block your other events, and theirs don’t block this one. Two guests still can’t book the same time on this event. Busy time on a connected calendar still blocks. dCal doesn’t check that you can attend both: for that, give each location its own team.',
+        hint: 'Bookings of this event don’t block your other events, and theirs don’t block this one. Two guests still can’t book the same time on this event. Busy time on a connected calendar still blocks. This setting doesn’t check that you can attend both: for that, give each location its own team.',
       },
       // Redirect after booking. Says where the invitee goes, and what never redirects.
       successRedirect: {
@@ -4578,7 +4578,7 @@ export const es: BookingMessages = {
       // Reservas simultáneas — el interruptor del anfitrión (solo eventos personales).
       concurrentBookings: {
         label: 'Permitir reservas a la misma hora que mis otros eventos',
-        hint: 'Las reservas de este evento no bloquean tus otros eventos, y las de ellos no bloquean este. Dos invitados siguen sin poder reservar la misma hora en este evento. El tiempo ocupado de un calendario conectado sigue bloqueando. dCal no revisa que puedas atender las dos citas: para eso, dale a cada sede su propio equipo.',
+        hint: 'Las reservas de este evento no bloquean tus otros eventos, y las de ellos no bloquean este. Dos invitados siguen sin poder reservar la misma hora en este evento. El tiempo ocupado de un calendario conectado sigue bloqueando. Esta opción no revisa que puedas atender las dos citas: para eso, dale a cada sede su propio equipo.',
       },
       // Redirigir después de reservar. Dice adónde va el invitado y qué nunca redirige.
       successRedirect: {
