@@ -989,6 +989,8 @@ export async function createTeamBooking(
     locale?: string | null;
     metadata?: Record<string, unknown>;
     idempotencyKey?: string;
+    /** Reject a slug reassigned after the caller authorized a specific event. */
+    expectedEventTypeId?: string;
     /**
      * True when this write arrives through an API key (the v2
      * compatibility surface is the only caller today). Only the
@@ -1029,7 +1031,8 @@ export async function createTeamBooking(
   }
 
   const et = await getTeamEventType(db, account.id, team.id, args.slug, { includeHidden: !!live });
-  if (!et) return { ok: false, reason: 'NOT_FOUND' };
+  if (!et || (args.expectedEventTypeId !== undefined && et.id !== args.expectedEventTypeId))
+    return { ok: false, reason: 'NOT_FOUND' };
   // The link must open THIS event, not merely be live — otherwise a token over
   // one team event would unlock every hidden event on the account.
   if (live && (live.eventTypeId !== et.id || live.accountId !== account.id))

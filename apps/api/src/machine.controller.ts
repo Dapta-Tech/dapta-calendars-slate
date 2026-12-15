@@ -240,6 +240,7 @@ export class MachineController {
     }
     this.auth.assertEventTypeAllowed(principal, etId);
 
+    if (!etId) throw new NotFoundException({ error: 'NOT_FOUND', message: 'Not found.' });
     const primary = body.attendees[0]!;
     const result = unwrap(
       await rejectInvalidInput(
@@ -262,6 +263,7 @@ export class MachineController {
           {
             additionalAttendees: body.attendees.slice(1),
             apiKeyWrite: true,
+            expectedEventTypeId: etId,
             idempotencyKey,
           },
         ),
@@ -321,7 +323,7 @@ export class MachineController {
         },
         // API-key write: exempt from the duplicate-booking guard (#69) and
         // the holder of the idempotency key (#104) — context, never body.
-        { apiKeyWrite: true, idempotencyKey },
+        { apiKeyWrite: true, expectedEventTypeId: target.etId, idempotencyKey },
       ),
     );
     if (isServiceError(outcome)) {

@@ -275,6 +275,8 @@ export interface CreateBookingArgs {
    */
   refuseHeld?: boolean;
   idempotencyKey?: string;
+  /** Reject a slug reassigned after the caller authorized a specific event. */
+  expectedEventTypeId?: string;
   /** True when a host/agent booked on behalf (attribution; skips manage-token gating upstream). */
   onBehalf?: boolean;
   /**
@@ -1080,7 +1082,8 @@ export async function createBooking(
   const eventType = await getEventType(db, account.id, member.id, args.slug, {
     includeHidden: !!live,
   });
-  if (!eventType) return { ok: false, reason: 'NOT_FOUND' };
+  if (!eventType || (args.expectedEventTypeId !== undefined && eventType.id !== args.expectedEventTypeId))
+    return { ok: false, reason: 'NOT_FOUND' };
   // The link must open THIS event, not merely be live. Without this a token
   // minted over a public 15-minute intro would unlock every hidden event on the
   // account. Both halves are checked: the account, because the link is looked

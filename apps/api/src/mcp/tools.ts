@@ -1140,13 +1140,13 @@ const bookMeeting: ToolDef = {
               page.accountCode,
               page.owner,
               { slug: page.slug, startUtc, attendee: who, answers: args.answers, metadata },
-              { idempotencyKey: storedKey, locale: language, analyticsChannel: channel },
+              { expectedEventTypeId: resolved.eventType.id, idempotencyKey: storedKey, locale: language, analyticsChannel: channel },
             )
           : await deps.bookings.book(
               { accountCode: page.accountCode, handle: page.owner, slug: page.slug, startUtc, attendee: { ...who, language }, answers: args.answers, reservationUid },
               false,
               // refuseHeld: the check above, again under the booking's own lock.
-              { idempotencyKey: storedKey, locale: language, analyticsChannel: channel, refuseHeld: true, metadata },
+              { expectedEventTypeId: resolved.eventType.id, idempotencyKey: storedKey, locale: language, analyticsChannel: channel, refuseHeld: true, metadata },
             );
     } catch (error) {
       // A twin that booked on another host can make this insert fail on the
