@@ -94,7 +94,7 @@ const metadataSchema = z
 // Keep the original v2 syntax and defaults for hashing and replay. Only a
 // new write has to pass the current mailbox rules.
 const legacyMailbox = z.string().email();
-const replayableMailbox = (email: string) => isBookingEmail(email) || legacyMailbox.safeParse(email).success;
+export const replayableMailbox = (email: string) => isBookingEmail(email) || legacyMailbox.safeParse(email).success;
 export const guestEmailSchema = z.string().refine(replayableMailbox, "Invalid guest email.");
 
 export const newGuestEmailSchema = z.string().refine(isBookingEmail, "Invalid guest email.");

@@ -45,7 +45,7 @@ import {
   type SkippedDate,
 } from '@slate/db';
 import { BOOKING_UTM_KEYS, MAX_BOOKING_UTM_VALUE, hasBrandKit, type ApiScope, type BookingUtm } from '@slate/types';
-import { isValidTimeZone } from '@slate/shared';
+import { isBookingEmail, isValidTimeZone } from '@slate/shared';
 import { calendarFeatures } from '@slate/calendar';
 import {
   RECURRENCE_WEEKDAYS,
@@ -218,9 +218,11 @@ const answers = z
   .optional()
   .describe('Answers to the event type\'s intake questions, keyed by question name (see list_event_types).');
 
+const bookingEmail = z.string().max(254).refine(isBookingEmail, 'Invalid booking email.');
+
 const attendee = z.object({
   name: z.string().min(1).max(200),
-  email: z.string().email().max(254),
+  email: bookingEmail,
   time_zone: timeZone.describe('The invitee\'s own time zone.'),
 });
 
@@ -2787,7 +2789,7 @@ const createBookingInput = z.object({
   start: z.string().max(40).describe('Exact start of an offered slot from find_available_slots, ISO-8601 with offset.'),
   attendee,
   guests: z
-    .array(z.string().email().max(254))
+    .array(bookingEmail)
     .max(10)
     .optional()
     .describe(

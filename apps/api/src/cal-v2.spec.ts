@@ -452,6 +452,21 @@ describe("Cal-compatible v2 R1 contract", () => {
     expect(Number(count?.count)).toBe(1);
   });
 
+  it("rejects group events before a keyed request can take any seats", async () => {
+    const start = await firstStart();
+    await db.run(sql`UPDATE event_type SET seats_per_time_slot = 3 WHERE id = ${introEventTypeId}`);
+    const seats = () => db.all(sql`SELECT a.id FROM booking_attendee a JOIN booking b ON b.id = a.booking_id
+      WHERE b.event_type_id = ${introEventTypeId} ORDER BY a.id`);
+    const before = await seats();
+    await expect(controller.book(request, CAL_V2_BOOKINGS_VERSION, "group-create", {
+      eventTypeId: introEventTypeId,
+      start,
+      attendee: { name: "Booking", email: "josé@bücher.example", timeZone: "UTC" },
+      bookingFieldsResponses: { company: "Example" },
+    })).rejects.toMatchObject({ status: 422 });
+    expect(await seats()).toEqual(before);
+  });
+
   it("keeps the winning request hash when two different bodies race for a booking key", async () => {
     const start = await firstStart();
     const create = (email: string) => controller.book(request, CAL_V2_BOOKINGS_VERSION, "racing-create", {
@@ -467,6 +482,8 @@ describe("Cal-compatible v2 R1 contract", () => {
     expect(results[1 - winningIndex]).toMatchObject({ status: "rejected", reason: { status: 409 } });
     const original = results[winningIndex]!;
     if (original.status !== "fulfilled") throw new Error("Expected a winning booking");
+    expect(await db.all(sql`SELECT a.email FROM booking_attendee a JOIN booking b ON a.booking_id = b.id
+      WHERE b.uid = ${original.value.data.uid}`)).toEqual([{ email: addresses[winningIndex] }]);
     expect(await create(addresses[winningIndex]!)).toEqual(original.value);
     await expect(create(addresses[1 - winningIndex]!)).rejects.toMatchObject({ status: 409 });
   });
@@ -590,7 +607,7 @@ describe("Cal-compatible v2 R1 contract", () => {
         start: await firstStart(),
         attendee: {
           name: "Pilot Customer",
-          email: "pilot@example.com",
+          email: "josé@bücher.example",
           timeZone: "America/Bogota",
           language: "en",
         },
@@ -644,7 +661,7 @@ describe("Cal-compatible v2 R1 contract", () => {
     const rescheduleStart = await firstStart();
     const rescheduleBody = {
       start: rescheduleStart,
-      rescheduledBy: "pilot@example.com",
+      rescheduledBy: "josé@bücher.example",
       reschedulingReason: "Pilot requested a new time",
     };
     const moved = await controller.rescheduleBooking(
@@ -657,6 +674,7 @@ describe("Cal-compatible v2 R1 contract", () => {
     expect(moved.data).toMatchObject({
       uid: expect.not.stringMatching(created.data.uid),
       rescheduledFromUid: created.data.uid,
+      rescheduledByEmail: rescheduleBody.rescheduledBy,
       guests: ["new-guest@example.com"],
       metadata: { flowRunId: "pilot-run" },
     });

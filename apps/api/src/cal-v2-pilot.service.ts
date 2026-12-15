@@ -26,6 +26,7 @@ import {
   compatibilityId,
   guestEmailSchema,
   newGuestEmailSchema,
+  replayableMailbox,
   v2Error,
 } from "./cal-v2.service";
 import { stableStringify } from "./stable-stringify";
@@ -63,7 +64,7 @@ const cancelSchema = z
 const rescheduleSchema = z
   .object({
     start: z.string().datetime({ offset: true }),
-    rescheduledBy: z.string().email().optional(),
+    rescheduledBy: z.string().refine(replayableMailbox, "Invalid rescheduler email.").optional(),
     reschedulingReason: z.string().max(1000).optional(),
   })
   .strict();

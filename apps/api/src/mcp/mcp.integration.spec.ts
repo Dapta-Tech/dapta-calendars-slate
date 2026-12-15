@@ -161,7 +161,7 @@ describe('public tools without a key', () => {
     const args = {
       booking_page_url: PAGE,
       start: slot.start,
-      attendee: { name: 'Pat Public', email: 'pat@example.org', time_zone: 'America/New_York' },
+      attendee: { name: 'Pat Public', email: 'josé@bücher.example', time_zone: 'America/New_York' },
       answers: { company: 'Initech' },
       idempotency_key: idem('public-book-0001'),
     };
