@@ -192,11 +192,19 @@ describe('public tools without a key', () => {
     await h.db.run(sql`UPDATE api_idempotency SET expires_at = 0
       WHERE path = 'book_meeting' AND request_hash = ${hash(invalid.attendee.email)}`);
     expect(errorText(await client.callTool({ name: 'book_meeting', arguments: invalid }))).toContain('IDEMPOTENCY_KEY_REUSED');
+    const edited = { ...args, answers: { company: 'Different' } };
+    expect(errorText(await client.callTool({ name: 'book_meeting', arguments: edited }))).toContain('IDEMPOTENCY_KEY_REUSED');
     const changed = { ...args, attendee: { ...args.attendee, email: 'another@example.org' } };
     expect(errorText(await client.callTool({ name: 'book_meeting', arguments: changed }))).toContain('IDEMPOTENCY_KEY_REUSED');
     expect(structured(await client.callTool({ name: 'book_meeting', arguments: args }))).toMatchObject({
       replayed: true, booking: { uid: first.booking.uid },
     });
+    // Legacy rows lack the full hash. Recover them without minting a new claim.
+    await h.db.run(sql`UPDATE booking SET metadata = json_remove(metadata, '$._mcpRequestHash') WHERE uid = ${first.booking.uid}`);
+    expect(structured(await client.callTool({ name: 'book_meeting', arguments: args }))).toMatchObject({
+      replayed: true, booking: { uid: first.booking.uid },
+    });
+    expect(await h.db.get(sql`SELECT 1 FROM api_idempotency WHERE request_hash = ${hash(args.attendee.email)}`)).toBeUndefined();
     const clash = errorText(
       await client.callTool({
         name: 'book_meeting',
