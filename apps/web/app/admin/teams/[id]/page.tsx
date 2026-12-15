@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getMessages, schedulingMethodLabel } from '@slate/shared';
-import { adminApi } from '@/lib/admin-api';
+import { adminApi, isAdminRole } from '@/lib/admin-api';
 import { getLocale } from '@/lib/locale';
 import { buttonVariants } from '@/components/ui/button';
 import { FormHeader } from '@/components/ui/page-header';
 import { cn } from '@/lib/cn';
 import { EventRowActions } from '@/app/admin/event-types/event-row-actions';
+import { DeleteButton } from '@/app/admin/event-types/delete-button';
 import { TeamMembersPanel } from '../team-members-panel';
 
 export const dynamic = 'force-dynamic';
@@ -89,7 +90,7 @@ export default async function TeamDetail({ params }: { params: Promise<{ id: str
                 /{et.slug} · {et.lengthMinutes} min · {schedulingMethodLabel(msgs, et.schedulingType)}
               </span>
             </Link>
-            <span className="shrink-0">
+            <span className="flex shrink-0 items-center gap-inline">
               <EventRowActions
                 id={et.id}
                 hidden={et.hidden}
@@ -102,6 +103,19 @@ export default async function TeamDetail({ params }: { params: Promise<{ id: str
                 messages={msgs.admin.eventTypes}
                 embedMessages={msgs.embed}
               />
+              {/* Owners and admins delete team events (the API's rule). A team
+                  with events can't be deleted, so this is how it gets emptied. */}
+              {me && isAdminRole(me.role) ? (
+                <DeleteButton
+                  id={et.id}
+                  messages={{
+                    delete: msgs.admin.common.delete,
+                    cancel: msgs.admin.common.cancel,
+                    deleted: msgs.admin.eventTypes.eventDeleted,
+                    failed: msgs.admin.eventTypes.eventDeleteFailed,
+                  }}
+                />
+              ) : null}
             </span>
           </li>
         ))}

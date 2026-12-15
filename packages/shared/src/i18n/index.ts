@@ -649,6 +649,9 @@ export interface BookingMessages {
       emptyList: string;
       hidden: string;
       needsConfirmation: string;
+      /** Toasts after deleting an event from a list row (personal or team). */
+      eventDeleted: string;
+      eventDeleteFailed: string;
       minSuffix: string;
       fTitle: string;
       fSlug: string;
@@ -2580,6 +2583,8 @@ export const en: BookingMessages = {
       emptyList: 'No events yet — create one below.',
       hidden: 'hidden',
       needsConfirmation: 'needs confirmation',
+      eventDeleted: 'Event deleted.',
+      eventDeleteFailed: 'Could not delete the event.',
       minSuffix: 'min',
       fTitle: 'Title',
       fSlug: 'Slug',
@@ -4517,6 +4522,8 @@ export const es: BookingMessages = {
       emptyList: 'Aún no hay eventos — crea uno abajo.',
       hidden: 'oculto',
       needsConfirmation: 'requiere confirmación',
+      eventDeleted: 'Evento eliminado.',
+      eventDeleteFailed: 'No se pudo eliminar el evento.',
       minSuffix: 'min',
       fTitle: 'Título',
       fSlug: 'Identificador',

@@ -4,7 +4,21 @@ import { useState, useTransition } from 'react';
 import { useToast } from '@/components/toast';
 import { deleteEventTypeAction } from './actions';
 
-export function DeleteButton({ id }: { id: string }) {
+/** The copy the button shows, passed down from the server page (i18n EN + ES). */
+export interface DeleteButtonMessages {
+  delete: string;
+  cancel: string;
+  deleted: string;
+  failed: string;
+}
+
+/**
+ * Two-step delete for one event row: personal events on the Events list, and
+ * team events on the Events list and on the team page. Deleting a team's last
+ * event is what lets the team itself be deleted (the API refuses a team that
+ * still owns events).
+ */
+export function DeleteButton({ id, messages }: { id: string; messages: DeleteButtonMessages }) {
   const [pending, start] = useTransition();
   const [confirming, setConfirming] = useState(false);
   const { success, error } = useToast();
@@ -19,16 +33,16 @@ export function DeleteButton({ id }: { id: string }) {
             start(async () => {
               const r = await deleteEventTypeAction(id);
               setConfirming(false);
-              if (r.ok) success('Event deleted.');
-              else error(r.message ?? 'Could not delete the event.');
+              if (r.ok) success(messages.deleted);
+              else error(r.message ?? messages.failed);
             })
           }
           className="rounded-md border border-destructive px-inline py-tight text-destructive disabled:opacity-60"
         >
-          Delete
+          {messages.delete}
         </button>
         <button type="button" onClick={() => setConfirming(false)} className="rounded-md border border-border px-inline py-tight">
-          Cancel
+          {messages.cancel}
         </button>
       </span>
     );
@@ -40,7 +54,7 @@ export function DeleteButton({ id }: { id: string }) {
       onClick={() => setConfirming(true)}
       className="rounded-md border border-border px-field py-tight text-sm text-muted-foreground transition-transform active:scale-[0.97] hover:border-destructive hover:text-destructive"
     >
-      Delete
+      {messages.delete}
     </button>
   );
 }

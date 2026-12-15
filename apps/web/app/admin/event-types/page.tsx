@@ -24,6 +24,12 @@ export default async function EventTypesPage() {
   const msgs = getMessages(await getLocale());
   const admin = msgs.admin;
   const m = admin.eventTypes;
+  const deleteMessages = {
+    delete: admin.common.delete,
+    cancel: admin.common.cancel,
+    deleted: m.eventDeleted,
+    failed: m.eventDeleteFailed,
+  };
 
   return (
     <div className="mx-auto max-w-[1520px] px-gutter py-section sm:px-gutter-wide sm:py-gutter-y">
@@ -75,7 +81,7 @@ export default async function EventTypesPage() {
               >
                 {admin.common.edit}
               </Link>
-              <DeleteButton id={et.id} />
+              <DeleteButton id={et.id} messages={deleteMessages} />
             </div>
           </li>
         ))}
@@ -156,6 +162,8 @@ export default async function EventTypesPage() {
                         >
                           {admin.common.edit}
                         </Link>
+                        {/* Same rule as the API: owners and admins delete team events. */}
+                        {isAdminRole(me.role) ? <DeleteButton id={et.id} messages={deleteMessages} /> : null}
                       </div>
                     </li>
                   ))}
