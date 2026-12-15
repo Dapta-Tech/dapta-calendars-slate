@@ -16,6 +16,7 @@
  *    ignore (`allowConflicts`) is only what dCal does not own: busy time on
  *    the connected calendar and another caller's hold.
  */
+import { isBookingEmail } from '@slate/shared';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { isExclusionViolation } from '@slate/engine';
@@ -315,6 +316,8 @@ export async function createHostEvent(
     const prior = await replay();
     if (prior) return prior;
   }
+  if (args.attendees.some((address) => !isBookingEmail(address)))
+    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   /**
    * A refusal, unless a call with the same key made the event meanwhile: a
    * retry that raced its first attempt (a timed-out call keeps running while

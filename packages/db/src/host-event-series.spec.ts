@@ -116,6 +116,11 @@ describe('host event series (SQLite)', () => {
     anchor = { startDate: aSundayAhead(), startTime: '03:00', durationMinutes: 30, timeZone: TZ };
   });
 
+  it('refuses an invalid international domain before creating calendar invitations', async () => {
+    const result = await createHostEventSeries(db, args({ attendees: ['a@example.org', 'b@xn--a.example'] }));
+    expect(result).toMatchObject({ ok: false, reason: 'INVALID' });
+  });
+
   it('writes one series and its dates over the horizon, each a host event linked to it', async () => {
     const out = ok(await createHostEventSeries(db, args({ description: 'Agenda', videoLink: true })));
     const series = (await loadHostEventSeries(db, out.seriesId))!;
@@ -210,7 +215,7 @@ describe('host event series (SQLite)', () => {
 
   it('a repeated key answers the same series; with other arguments it is refused', async () => {
     const a = ok(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h1' })));
-    const b = ok(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h1' })));
+    const b = ok(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h1', attendees: ['legacy@xn--a.example'] })));
     expect(b).toMatchObject({ replayed: true, seriesId: a.seriesId, firstUid: a.firstUid, occurrences: a.occurrences });
     expect(await createHostEventSeries(db, args({ idempotencyKey: 'k1', requestHash: 'h2' }))).toEqual({ ok: false, reason: 'IDEMPOTENCY_KEY_REUSED' });
     expect((await db.all(sql`SELECT id FROM host_event_series`)).length).toBe(1);

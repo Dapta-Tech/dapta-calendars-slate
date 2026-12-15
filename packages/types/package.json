@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@slate/engine": "workspace:*",
+    "@slate/shared": "workspace:*",
     "zod": "^3.24.1"
   },
   "devDependencies": {

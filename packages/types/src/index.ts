@@ -4,6 +4,7 @@
  * request against them, and the web forms derive their client-side validation
  * from the same schema (never trust the client; validate on both sides).
  */
+import { isBookingEmail } from '@slate/shared';
 import { z } from 'zod';
 import {
   AVAILABILITY_EMPTY_REASONS,
@@ -739,13 +740,17 @@ export function normalizeBookingPrefill(input: unknown): BookingPrefill | null {
 export const SUCCESS_REDIRECT_DATA_MODES = ['event', 'event_and_invitee'] as const;
 export type SuccessRedirectData = (typeof SUCCESS_REDIRECT_DATA_MODES)[number];
 
+export const bookingAttendeeSchema = attendeeSchema.extend({
+  email: z.string().refine(isBookingEmail, 'Invalid email').transform((email) => email.trim()),
+});
+
 export const createBookingSchema = z.object({
   accountCode: z.string().min(1),
   handle: z.string().min(1),
   slug: z.string().min(1),
   /** Chosen slot start (ISO-8601 UTC). */
   startUtc: isoUtcSchema,
-  attendee: attendeeSchema,
+  attendee: bookingAttendeeSchema,
   /** Answers to the event type's custom intake fields. */
   answers: intakeAnswersSchema.optional(),
   /**

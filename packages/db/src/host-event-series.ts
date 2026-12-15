@@ -17,6 +17,7 @@
  * overlapped; busy time on the connected calendar and holds are refused,
  * skipped or overridden as the host chooses, and the answer names the dates.
  */
+import { isBookingEmail } from '@slate/shared';
 import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import type { CalendarProvider } from '@slate/calendar';
@@ -698,6 +699,8 @@ export async function createHostEventSeries(
     const prior = await replay();
     if (prior) return prior;
   }
+  if (args.attendees.some((address) => !isBookingEmail(address)))
+    return { ok: false, reason: 'INVALID', message: 'Enter a valid attendee email address.' };
   const refuse = async (out: HostSeriesOutcome): Promise<HostSeriesOutcome> => (await replay()) ?? out;
 
   const now = args.now ?? Date.now();

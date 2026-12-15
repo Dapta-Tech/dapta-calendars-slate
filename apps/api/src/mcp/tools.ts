@@ -34,6 +34,7 @@ import {
   hashApiValue,
   hostEventAttendees,
   loadDestinationConnectionRefs,
+  normalizeAttendeeEmail,
   normalizeSchedulingMethod,
   replayHostEvent,
   parseJsonColumn,
@@ -45,7 +46,7 @@ import {
   type SkippedDate,
 } from '@slate/db';
 import { BOOKING_UTM_KEYS, MAX_BOOKING_UTM_VALUE, hasBrandKit, type ApiScope, type BookingUtm } from '@slate/types';
-import { isValidTimeZone } from '@slate/shared';
+import { isBookingEmail, isValidTimeZone } from '@slate/shared';
 import { calendarFeatures } from '@slate/calendar';
 import {
   RECURRENCE_WEEKDAYS,
@@ -65,7 +66,7 @@ import type { AnalyticsEffects } from '../analytics-effects';
 import type { MachinePrincipal } from '../auth.service';
 import type { BookingService } from '../booking.service';
 import type { CalendarEffects } from '../calendar-effects';
-import type { CalV2Service } from '../cal-v2.service';
+import { replayableMailbox, type CalV2Service } from '../cal-v2.service';
 import type { CalV2PilotService } from '../cal-v2-pilot.service';
 import type { CrmPropertyCatalogService } from '../crm-property-catalog';
 import { isServiceError } from '../http';
@@ -218,9 +219,13 @@ const answers = z
   .optional()
   .describe('Answers to the event type\'s intake questions, keyed by question name (see list_event_types).');
 
+// Let previously valid mailboxes reach the replay checks. Fresh writes
+// validate with isBookingEmail after looking up the original request.
+const bookingEmail = z.string().max(254).refine(replayableMailbox, 'Invalid booking email.');
+
 const attendee = z.object({
   name: z.string().min(1).max(200),
-  email: z.string().email().max(254),
+  email: bookingEmail,
   time_zone: timeZone.describe('The invitee\'s own time zone.'),
 });
 
@@ -985,34 +990,95 @@ const bookMeeting: ToolDef = {
     // account_id replays instead of booking a second time.
     const caller = callerId(call);
     const namespaceHash = hashApiValue(`${accountId}:${caller}:book_meeting:${args.idempotency_key}`);
-    const requestHash = hashApiValue(
+    const digest = (email: string) => hashApiValue(
       stableStringify({
         page,
         startUtc,
         language,
-        attendee: { name: args.attendee.name, email: args.attendee.email.toLowerCase(), timeZone: tz },
+        attendee: { name: args.attendee.name, email, timeZone: tz },
         answers: args.answers ?? {},
         holdId: args.hold_id,
       }),
     );
+    const normalized = normalizeAttendeeEmail(args.attendee.email);
+    const requestHash = digest(normalized);
+    // Preserve the hash of an older, untrimmed request on an exact retry.
+    const matches = (hash: string) => hash === requestHash || hash === digest(args.attendee.email.toLowerCase());
+    const metadata = { _mcpRequestHash: requestHash };
+    const storedKey = `mcp:${namespaceHash}`;
+    const validEmail = isBookingEmail(args.attendee.email);
+    const invalidEmail = () => new ToolFailure('INVALID_ARGUMENT', 'Invalid attendee email.');
+    const matchingBooking = async () => {
+      const prior = await deps.db.get<{ uid: string; event_type_id: string; metadata: unknown; start_ms: number | string; email: string | null }>(
+        sql`SELECT b.uid, b.event_type_id, b.metadata, b.start_ms,
+                   (SELECT ba.email FROM booking_attendee ba WHERE ba.booking_id = b.id
+                      ORDER BY ba.created_at ASC, ba.id ASC LIMIT 1) AS email
+            FROM booking b
+            WHERE b.account_id = ${accountId}
+              AND b.idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`,
+      );
+      if (!prior) return null;
+      const saved = parseJsonColumn<{ _mcpRequestHash?: string }>(prior.metadata, {})._mcpRequestHash;
+      if (
+        (saved !== undefined && !matches(saved)) ||
+        prior.event_type_id !== resolved.eventType.id ||
+        Number(prior.start_ms) !== Date.parse(startUtc) ||
+        normalizeAttendeeEmail(prior.email) !== normalized
+      )
+        throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
+      return prior;
+    };
+    const answer = (data: BookMeetingData): ToolResult => ({
+      data,
+      summary: data.replayed ? `${line(data.booking)} (replay of an earlier identical call)` : line(data.booking),
+      affected: [data.booking.uid],
+    });
+    const recover = async (uid: string): Promise<BookMeetingData> => {
+      const b = await deps.calV2.bookingResponse(accountId, uid);
+      return {
+        booking: {
+          uid: b.uid,
+          status: b.status,
+          start: zonedIso(new Date(b.start), tz),
+          end: zonedIso(new Date(b.end), tz),
+          start_utc: new Date(b.start).toISOString(),
+          end_utc: new Date(b.end).toISOString(),
+          time_zone: tz,
+          event_type_title: untrusted(resolved.eventType.title, 200),
+          host: b.hosts[0]?.name ? untrusted(b.hosts[0].name, 100) : null,
+        },
+        replayed: true,
+        next_step: 'This request had already been booked; nothing was sent again.',
+      };
+    };
+    // A booking can outlive the response cache. Check it before claiming
+    // an expired namespace so a changed request cannot lock out the owner.
+    // Pin the same expiry boundary for the read and the claim.
+    const claimTime = Date.now();
+    const cached = await deps.db.get<{ request_hash: string }>(sql`SELECT request_hash FROM api_idempotency
+      WHERE namespace_hash = ${namespaceHash} AND expires_at > ${claimTime} LIMIT 1`);
+    if (cached && !matches(cached.request_hash))
+      throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
+    if (!cached) {
+      const prior = await matchingBooking();
+      // Never reconstruct a legacy request hash from partial booking data.
+      // The booking itself can answer without creating a replacement claim.
+      if (prior) return answer(await recover(prior.uid));
+      if (!validEmail) throw invalidEmail();
+    }
     const claim = await claimApiIdempotency(deps.db, {
       namespaceHash,
       accountId,
       apiKeyId: caller,
       method: 'MCP',
       path: 'book_meeting',
+      now: claimTime,
       requestHash,
     });
-    if (claim.requestHash !== requestHash)
+    if (!matches(claim.requestHash))
       throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
-    const answer = (data: BookMeetingData): ToolResult => ({
-      data,
-      summary: data.replayed ? `${line(data.booking)} (replay of an earlier identical call)` : line(data.booking),
-      affected: [data.booking.uid],
-    });
     if (claim.statusCode != null && claim.statusCode < 400) return answer({ ...(claim.responseBody as BookMeetingData), replayed: true });
-    const who = { name: args.attendee.name, email: args.attendee.email, timeZone: tz };
-    const storedKey = `mcp:${namespaceHash}`;
+    const who = { name: args.attendee.name, email: args.attendee.email.trim(), timeZone: tz };
     // Two calls with this key can run at once (a retry after a timeout, a
     // client that sends twice), so several attempts can hold this record. A
     // booking under the key is the truth: its success is stored over an open
@@ -1027,7 +1093,7 @@ const bookMeeting: ToolDef = {
       const now = await deps.db.get<{ status_code: number | string | null; request_hash: string; response_body: unknown }>(
         sql`SELECT status_code, request_hash, response_body FROM api_idempotency WHERE namespace_hash = ${namespaceHash} LIMIT 1`,
       );
-      if (now && now.request_hash === requestHash && now.status_code != null && Number(now.status_code) < 400) {
+      if (now && matches(now.request_hash) && now.status_code != null && Number(now.status_code) < 400) {
         const stored = parseJsonColumn<BookMeetingData | null>(now.response_body, null);
         if (stored) return answer({ ...stored, replayed: true });
       }
@@ -1039,33 +1105,9 @@ const bookMeeting: ToolDef = {
     // timed out or was cut off AFTER it committed, or by a twin running now.
     // The key is unique on bookings, for personal and team events alike.
     const bookedUnderKey = async (): Promise<ToolResult | null> => {
-      const prior = await deps.db.get<{ uid: string; start_ms: number; email: string | null }>(
-        sql`SELECT b.uid, b.start_ms,
-                   (SELECT ba.email FROM booking_attendee ba WHERE ba.booking_id = b.id
-                      ORDER BY ba.created_at ASC, ba.id ASC LIMIT 1) AS email
-            FROM booking b
-            WHERE b.account_id = ${accountId}
-              AND b.idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`,
-      );
+      const prior = await matchingBooking();
       if (!prior) return null;
-      if (Number(prior.start_ms) !== Date.parse(startUtc) || (prior.email ?? '').toLowerCase() !== args.attendee.email.toLowerCase())
-        throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
-      const b = await deps.calV2.bookingResponse(accountId, prior.uid);
-      return finish({
-        booking: {
-          uid: b.uid,
-          status: b.status,
-          start: zonedIso(new Date(b.start), tz),
-          end: zonedIso(new Date(b.end), tz),
-          start_utc: new Date(b.start).toISOString(),
-          end_utc: new Date(b.end).toISOString(),
-          time_zone: tz,
-          event_type_title: untrusted(resolved.eventType.title, 200),
-          host: b.hosts[0]?.name ? untrusted(b.hosts[0].name, 100) : null,
-        },
-        replayed: true,
-        next_step: 'This request had already been booked; nothing was sent again.',
-      });
+      return finish(await recover(prior.uid));
     };
     // A booking under the key answers ahead of a stored refusal: a twin can
     // have booked after that refusal was stored.
@@ -1075,6 +1117,7 @@ const bookMeeting: ToolDef = {
       const stored = claim.responseBody as { error: string; message: string };
       throw failureFor(stored.error, stored.message);
     }
+    if (!validEmail) throw invalidEmail();
     // Booked with this workspace's own credential (API key or OAuth token), it is
     // an API booking for product analytics, like the REST machine API. A keyless
     // call, or one with another workspace's credential, books like the public
@@ -1096,14 +1139,14 @@ const bookMeeting: ToolDef = {
           ? await deps.bookings.teamBook(
               page.accountCode,
               page.owner,
-              { slug: page.slug, startUtc, attendee: who, answers: args.answers },
-              { idempotencyKey: storedKey, locale: language, analyticsChannel: channel },
+              { slug: page.slug, startUtc, attendee: who, answers: args.answers, metadata },
+              { expectedEventTypeId: resolved.eventType.id, idempotencyKey: storedKey, locale: language, analyticsChannel: channel },
             )
           : await deps.bookings.book(
               { accountCode: page.accountCode, handle: page.owner, slug: page.slug, startUtc, attendee: { ...who, language }, answers: args.answers, reservationUid },
               false,
               // refuseHeld: the check above, again under the booking's own lock.
-              { idempotencyKey: storedKey, locale: language, analyticsChannel: channel, refuseHeld: true },
+              { expectedEventTypeId: resolved.eventType.id, idempotencyKey: storedKey, locale: language, analyticsChannel: channel, refuseHeld: true, metadata },
             );
     } catch (error) {
       // A twin that booked on another host can make this insert fail on the
@@ -2787,7 +2830,7 @@ const createBookingInput = z.object({
   start: z.string().max(40).describe('Exact start of an offered slot from find_available_slots, ISO-8601 with offset.'),
   attendee,
   guests: z
-    .array(z.string().email().max(254))
+    .array(bookingEmail)
     .max(10)
     .optional()
     .describe(
@@ -3123,7 +3166,7 @@ const createEventInput = z.object({
     .optional()
     .describe(`Length in minutes (${HOST_EVENT_MIN_MINUTES} to ${HOST_EVENT_MAX_MINUTES}), instead of end.`),
   attendees: z
-    .array(z.string().email().max(254))
+    .array(bookingEmail)
     .max(HOST_EVENT_MAX_ATTENDEES)
     .optional()
     .describe(
@@ -3592,7 +3635,7 @@ const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 const checkAvailabilityInput = z.object({
   attendees: z
-    .array(z.string().email().max(254))
+    .array(z.string().max(254).refine(isBookingEmail, 'Invalid email.').transform((email) => email.trim()))
     .min(1)
     .max(20)
     .describe('The people to check, by email (1 to 20). The host is always checked too.'),

@@ -10,6 +10,7 @@ import {
   getMessages,
   readableZone,
   isReservedFieldName,
+  isBookingEmail,
   isValidTimeZone,
   monthKeyOf,
   shiftMonth,
@@ -30,10 +31,6 @@ import {
   TimesColumn,
   type BookingStep,
 } from '@/components/booking-page-parts';
-
-/** Mirror of the server's attendee-email rule: catches the 400 before a
- *  round-trip, so a typo never costs the visitor their filled-in form. */
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * What a prefilled value may become for THIS field, or '' to leave it empty.
@@ -542,6 +539,8 @@ export function BookingFlow({
     return () => clearTimeout(timer);
   }, [bookedUid, redirectTo]);
 
+  const validEmail = () => isBookingEmail(email);
+
   /** Full client-side gate, replacing native validation (noValidate): native
    *  bubbles doubled up with the inline errors and can't be themed. Returns
    *  true when the form may submit. */
@@ -551,7 +550,7 @@ export function BookingFlow({
       setNameError(m.requiredField);
       ok = false;
     }
-    if (!EMAIL_RE.test(email.trim())) {
+    if (!validEmail()) {
       setEmailError(email.trim() ? m.invalidEmail : m.requiredField);
       ok = false;
     }
@@ -1230,9 +1229,7 @@ export function BookingFlow({
                     setEmail(e.target.value);
                     if (emailError) setEmailError(null);
                   }}
-                  onBlur={() =>
-                    setEmailError(email.trim() && !EMAIL_RE.test(email.trim()) ? m.invalidEmail : null)
-                  }
+                  onBlur={() => setEmailError(email.trim() && !validEmail() ? m.invalidEmail : null)}
                   aria-invalid={!!emailError}
                   className="bp-input"
                 />
