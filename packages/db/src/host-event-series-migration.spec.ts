@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { randomUUID } from "node:crypto";
 import {
   copyFileSync,
   mkdirSync,
@@ -10,41 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createDb, sql, type Db } from "./client";
+import { sql, type Db } from "./client";
+import { database, isPg } from "./database.fixture";
 import { migrate } from "./migrate";
 import { seed } from "./seed";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
-const pgUrl = process.env.DATABASE_URL ?? "";
-const isPg = /^postgres(ql)?:\/\//.test(pgUrl);
-
-/** Each Postgres case gets its own schema; no existing tables are reset. */
-async function database(
-  dialect: "sqlite" | "postgres",
-): Promise<{ db: Db; close: () => Promise<void> }> {
-  if (dialect === "sqlite") {
-    const db = await createDb("file::memory:");
-    return { db, close: () => db.close() };
-  }
-  const admin = await createDb(pgUrl);
-  const schema = `series_migration_${randomUUID().replaceAll("-", "")}`;
-  // Keep the shared extension outside the disposable schema.
-  await admin.execRaw(
-    "CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public",
-  );
-  await admin.execRaw(`CREATE SCHEMA "${schema}"`);
-  const url = new URL(pgUrl);
-  url.searchParams.set("search_path", `${schema},public`);
-  const db = await createDb(url.toString());
-  return {
-    db,
-    close: async () => {
-      await db.close();
-      await admin.execRaw(`DROP SCHEMA "${schema}" CASCADE`);
-      await admin.close();
-    },
-  };
-}
 
 for (const dialect of ["sqlite", "postgres"] as const) {
   describe.skipIf(dialect === "postgres" && !isPg)(
@@ -87,7 +57,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       }
 
       it("migrates a fresh database with a free series number, then does nothing on retry", async () => {
-        const { db, close } = await database(dialect);
+        const { db, close } = await database(dialect, "series_migration");
         try {
           const applied = await migrate(db);
           // Later migrations may follow; the series one still lands right after the owner's.
@@ -104,7 +74,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
 
       it("upgrades the event editor database with only the series migration and preserves custom hours", async () => {
         const history = mkdtempSync(join(tmpdir(), "slate-series-history-"));
-        const { db, close } = await database(dialect);
+        const { db, close } = await database(dialect, "series_migration");
         try {
           mkdirSync(join(history, dialect));
           for (const file of readdirSync(join(root, dialect)).filter(

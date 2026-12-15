@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { createDb, sql, type Db } from './client';
+import { sql, type Db } from './client';
+import { database, isPg } from './database.fixture';
 import { migrate } from './migrate';
 import { seed } from './seed';
 import { createEventType, updateEventType } from './crud';
@@ -18,31 +19,6 @@ import { HOST_LANE, overlapLaneFor } from './overlap-lane';
  * disposable schema, so the EXCLUDE constraint is in play) when DATABASE_URL
  * points at one.
  */
-const pgUrl = process.env.DATABASE_URL ?? '';
-const isPg = /^postgres(ql)?:\/\//.test(pgUrl);
-
-async function database(dialect: 'sqlite' | 'postgres'): Promise<{ db: Db; close: () => Promise<void> }> {
-  if (dialect === 'sqlite') {
-    const db = await createDb('file::memory:');
-    return { db, close: () => db.close() };
-  }
-  const admin = await createDb(pgUrl);
-  const schema = `concurrent_${randomUUID().replaceAll('-', '')}`;
-  await admin.execRaw('CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public');
-  await admin.execRaw(`CREATE SCHEMA "${schema}"`);
-  const url = new URL(pgUrl);
-  url.searchParams.set('search_path', `${schema},public`);
-  const db = await createDb(url.toString());
-  return {
-    db,
-    close: async () => {
-      await db.close();
-      await admin.execRaw(`DROP SCHEMA "${schema}" CASCADE`);
-      await admin.close();
-    },
-  };
-}
-
 for (const dialect of ['sqlite', 'postgres'] as const) {
   describe.skipIf(dialect === 'postgres' && !isPg)(`concurrent bookings (${dialect})`, () => {
     let db: Db;
@@ -83,7 +59,7 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
     }
 
     beforeEach(async () => {
-      ({ db, close } = await database(dialect));
+      ({ db, close } = await database(dialect, 'concurrent'));
       await migrate(db);
       await seed(db);
       accountId = (await db.get<{ id: string }>(sql`SELECT id FROM account WHERE code = 'acme'`))!.id;
@@ -293,6 +269,118 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
       const second = await book('zona-norte', t2);
       if (!second.ok) throw new Error('setup');
       expect(await lane(second.booking.uid)).toBe(HOST_LANE);
+    });
+
+    describe('the same event always competes, whatever lane its rows are in', () => {
+      const flip = async (id: string, on: boolean) => {
+        const r = await updateEventType(db, accountId, id, { allowConcurrentBookings: on });
+        if (!r.ok) throw new Error(`setup: ${r.reason}`);
+      };
+
+      it('OFF -> book -> ON: the event no longer offers, nor accepts, a second booking at that time', async () => {
+        const a = await event('zona-norte', false);
+        const t = await commonSlot();
+        const first = await book('zona-norte', t);
+        if (!first.ok) throw new Error('setup');
+        expect(await lane(first.booking.uid)).toBe(HOST_LANE);
+
+        await flip(a.id, true);
+        expect(await slotsOf('zona-norte')).not.toContain(t);
+        const second = await book('zona-norte', t);
+        expect(second).toMatchObject({ ok: false, reason: 'SLOT_TAKEN' });
+        // Overlapping, not only identical.
+        expect((await book('zona-norte', t + 15 * 60_000)).ok).toBe(false);
+        expect(await isSlotBookable(db, { eventTypeId: a.id, hostMemberId: memberId, startMs: t })).toBe(false);
+        const rows = await db.all<{ n: number }>(
+          sql`SELECT COUNT(*) AS n FROM booking WHERE event_type_id = ${a.id} AND status = 'accepted'`,
+        );
+        expect(Number(rows[0]!.n)).toBe(1);
+      });
+
+      it('ON -> book -> OFF: the same, from the other side', async () => {
+        const a = await event('zona-norte', true);
+        const t = await commonSlot();
+        const first = await book('zona-norte', t);
+        if (!first.ok) throw new Error('setup');
+        expect(await lane(first.booking.uid)).toBe(a.id);
+
+        await flip(a.id, false);
+        expect(await slotsOf('zona-norte')).not.toContain(t);
+        expect(await book('zona-norte', t)).toMatchObject({ ok: false, reason: 'SLOT_TAKEN' });
+        expect(await isSlotBookable(db, { eventTypeId: a.id, hostMemberId: memberId, startMs: t })).toBe(false);
+      });
+
+      it('another event is not affected by the flip (OFF event books over the ON event row, as designed)', async () => {
+        const a = await event('zona-norte', false);
+        await event('zona-sur', true);
+        const t = await commonSlot();
+        const first = await book('zona-norte', t);
+        if (!first.ok) throw new Error('setup');
+        await flip(a.id, true);
+        // zona-sur (own lane) still books the time; zona-norte itself does not.
+        expect((await book('zona-sur', t)).ok).toBe(true);
+        expect((await book('zona-norte', t)).ok).toBe(false);
+      });
+
+      it('a hold of the event blocks it after a flip; a booking blocks its own hold', async () => {
+        const a = await event('zona-norte', false);
+        const t = await commonSlot();
+        const hold = await reserveSlot(db, { accountCode: 'acme', handle: 'alex-rivera', slug: 'zona-norte', startMs: t });
+        expect(hold.ok).toBe(true);
+        await flip(a.id, true);
+        expect(await slotsOf('zona-norte')).not.toContain(t);
+        const refused = await book('zona-norte', t, { refuseHeld: true });
+        expect(refused.ok).toBe(false);
+        // The booking-then-hold direction.
+        const t2 = (await slotsOf('zona-norte'))[8]!;
+        expect((await book('zona-norte', t2)).ok).toBe(true);
+        await flip(a.id, false);
+        const heldAfter = await reserveSlot(db, { accountCode: 'acme', handle: 'alex-rivera', slug: 'zona-norte', startMs: t2 });
+        expect(heldAfter.ok).toBe(false);
+      });
+
+      it('reschedule cannot land on an old-lane booking of the same event (both directions, both reschedule paths)', async () => {
+        const a = await event('zona-norte', false);
+        const slots = await slotsOf('zona-norte');
+        const [t1, t2, t3] = [slots[3]!, slots[5]!, slots[8]!];
+        const b1 = await book('zona-norte', t1);
+        const b2 = await book('zona-norte', t2);
+        if (!b1.ok || !b2.ok) throw new Error('setup');
+
+        // Rows were written OFF (host lane); the event is ON now.
+        await flip(a.id, true);
+        expect(await rescheduleBooking(db, { uid: b1.booking.uid, newStartMs: t2, byHost: true, accountId })).toMatchObject({
+          ok: false,
+        });
+        expect(await rescheduleBookingV2(db, { accountId, uid: b1.booking.uid, newStartMs: t2 })).toMatchObject({ ok: false });
+        // A free time still works, and the moved row is stamped in the event's current lane.
+        const moved = await rescheduleBooking(db, { uid: b1.booking.uid, newStartMs: t3, byHost: true, accountId });
+        expect(moved.ok).toBe(true);
+        expect(await lane(b1.booking.uid)).toBe(a.id);
+
+        // Now the rows are mixed (b2 host lane, b1 event lane) and the event goes OFF: b2 -> b1's time is refused.
+        await flip(a.id, false);
+        expect(await rescheduleBooking(db, { uid: b2.booking.uid, newStartMs: t3, byHost: true, accountId })).toMatchObject({
+          ok: false,
+        });
+      });
+
+      it.skipIf(dialect === 'postgres')(
+        'confirming a pending booking is refused while a same-event booking holds the time in another lane',
+        async () => {
+          // SQLite only: on Postgres this state cannot be written (the EXCLUDE below refuses it).
+          const a = await event('zona-norte', false, { requiresConfirmation: true });
+          const t = await commonSlot();
+          const pending = await book('zona-norte', t);
+          if (!pending.ok) throw new Error('setup');
+          const now = Date.now();
+          await db.run(sql`INSERT INTO booking (id, account_id, uid, event_type_id, host_member_id, title, start_ms, end_ms,
+            status, overlap_lane, created_at, updated_at)
+            VALUES (${randomUUID()}, ${accountId}, ${randomUUID()}, ${a.id}, ${memberId}, 'stale', ${t}, ${t + 30 * 60_000},
+            'accepted', ${a.id}, ${now}, ${now})`);
+          expect(await confirmBooking(db, pending.booking.uid, accountId)).toMatchObject({ ok: false, reason: 'SLOT_TAKEN' });
+        },
+      );
     });
 
     it('pending bookings and confirmation stay in their lane', async () => {
