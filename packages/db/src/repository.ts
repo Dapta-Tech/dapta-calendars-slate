@@ -30,7 +30,14 @@ import { sqliteBookingWrite } from './sqlite-booking-write';
 import { loadExternalBusy } from './calendar-refs';
 import { applyCalendarTemplates, applySharedFallback, markSharedSql } from './calendar-text';
 import { canonicalPublicCode } from './short-links';
-import { HOST_LANE, overlapLaneFor } from './overlap-lane';
+import {
+  HOST_SCOPE,
+  bookingCompetesSql,
+  holdCompetesSql,
+  overlapLaneFor,
+  overlapScopeFor,
+  type OverlapScope,
+} from './overlap-lane';
 import {
   duplicateGuardApplies,
   hasUpcomingBookingForEmail,
@@ -458,11 +465,12 @@ export async function isSlotBookable(
     startMs: number;
     excludeBookingId?: string;
     /**
-     * The overlap lane the move is checked in. Omit it and the event type's own
-     * lane is used (`overlapLaneFor`), which is what a booking of the event
-     * would be written in now; a team event's lane is always the host lane.
+     * The overlap scope the move is checked in. Omit it and the event type's own
+     * scope is used (`overlapScopeFor`): the lane a booking of the event would
+     * be written in now, plus the event's own bookings in any lane; a team
+     * event's lane is always the host lane.
      */
-    lane?: string;
+    scope?: OverlapScope;
     now?: Date;
     calendar?: CalendarProvider;
   },
@@ -472,7 +480,7 @@ export async function isSlotBookable(
   if (!eventType || !member) return false;
 
   const endMs = args.startMs + eventType.length_minutes * 60_000;
-  const lane = args.lane ?? overlapLaneFor(eventType);
+  const scope = args.scope ?? overlapScopeFor(eventType);
   const scheduleId = args.hostScheduleId !== undefined ? args.hostScheduleId : eventType.schedule_id;
   const schedule =
     (await resolveScheduleTimeZone(db, scheduleId)) ??
@@ -493,7 +501,7 @@ export async function isSlotBookable(
     endMs,
     undefined,
     args.excludeBookingId,
-    lane,
+    scope,
   );
   // Fail-closed: an unreachable external calendar makes the target slot NOT
   // bookable (never move a meeting onto a conflict we couldn't see).
@@ -505,7 +513,7 @@ export async function isSlotBookable(
   }
   const busy: Interval[] = [
     ...busyRows,
-    ...(await loadReservationBusy(db, args.hostMemberId, args.startMs, endMs, args.now?.getTime(), lane)),
+    ...(await loadReservationBusy(db, args.hostMemberId, args.startMs, endMs, args.now?.getTime(), scope)),
     ...externalBusy,
   ];
 
@@ -702,11 +710,12 @@ export async function loadBusyForHost(
    */
   excludeBookingId?: string,
   /**
-   * The overlap lane of the event being evaluated: only bookings in this lane
-   * are busy (see `overlap-lane.ts`). The default is the host lane, which is
-   * every event that has not switched on concurrent bookings.
+   * The overlap scope of the event being evaluated: only bookings in its lane,
+   * or of the same event type in any lane, are busy (see `overlap-lane.ts`).
+   * The default is the host lane, which is every event that has not switched
+   * on concurrent bookings.
    */
-  lane: string = HOST_LANE,
+  scope: OverlapScope = HOST_SCOPE,
 ): Promise<Interval[]> {
   // A host's own event (no event type) is never one of the event's own seats:
   // `<>` alone would drop it, NULL comparing as unknown.
@@ -718,7 +727,7 @@ export async function loadBusyForHost(
   // an assigned co-host (collective / fixed_round_robin) recorded in booking_host.
   const rows = await db.all<{ start_ms: number; end_ms: number }>(
     sql`SELECT b.start_ms, b.end_ms FROM booking b
-        WHERE b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
+        WHERE b.status IN ('accepted','pending') AND ${bookingCompetesSql(scope)}
               AND b.start_ms < ${toMs} AND b.end_ms > ${fromMs}${exclude}${excludeBooking}
               AND (b.host_member_id = ${hostMemberId}
                    OR EXISTS (SELECT 1 FROM booking_host bh
@@ -734,12 +743,12 @@ export async function loadReservationBusy(
   fromMs: number,
   toMs: number,
   now = Date.now(),
-  /** The overlap lane of the event being evaluated: a hold is busy only in its own lane. */
-  lane: string = HOST_LANE,
+  /** The overlap scope of the event being evaluated: a hold is busy in its lane or for the same event. */
+  scope: OverlapScope = HOST_SCOPE,
 ): Promise<Interval[]> {
   const rows = await db.all<{ slot_start_ms: number; slot_end_ms: number }>(
     sql`SELECT slot_start_ms, slot_end_ms FROM slot_reservation
-        WHERE member_id = ${memberId} AND release_at_ms > ${now} AND overlap_lane = ${lane}
+        WHERE member_id = ${memberId} AND release_at_ms > ${now} AND ${holdCompetesSql(scope)}
               AND slot_start_ms < ${toMs} AND slot_end_ms > ${fromMs}`,
   );
   return rows.map((r) => ({
@@ -857,8 +866,8 @@ export async function getAvailability(
 
   const capacity = eventType.seats_per_time_slot ?? 1;
   const isGroup = capacity > 1;
-  // Only bookings in this event's overlap lane are busy (`overlap-lane.ts`).
-  const lane = overlapLaneFor(eventType);
+  // Only bookings in this event's overlap lane, or of this same event, are busy (`overlap-lane.ts`).
+  const scope = overlapScopeFor(eventType);
 
   // External busy is FAIL-CLOSED: if the connected calendar can't be read we
   // withhold slots (with a visible reason) rather than offer times that may
@@ -878,8 +887,8 @@ export async function getAvailability(
 
   const busy = [
     // Group events don't self-block: their own bookings stay offered until full.
-    ...(await loadBusyForHost(db, member.id, read.fromMs, read.toMs, isGroup ? eventType.id : undefined, undefined, lane)),
-    ...(await loadReservationBusy(db, member.id, read.fromMs, read.toMs, args.now?.getTime(), lane)),
+    ...(await loadBusyForHost(db, member.id, read.fromMs, read.toMs, isGroup ? eventType.id : undefined, undefined, scope)),
+    ...(await loadReservationBusy(db, member.id, read.fromMs, read.toMs, args.now?.getTime(), scope)),
     ...externalBusy,
   ];
 
@@ -956,9 +965,9 @@ async function seatsTakenByStart(
  *
  * @internal Shared by the guarded writes (`createBooking`, `createHostEvent`); not a query for callers.
  */
-export function hostOverlapSql(hostMemberId: string, startMs: number, endMs: number, lane: string = HOST_LANE) {
+export function hostOverlapSql(hostMemberId: string, startMs: number, endMs: number, scope: OverlapScope = HOST_SCOPE) {
   return sql`SELECT b.id FROM booking b
-      WHERE b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
+      WHERE b.status IN ('accepted','pending') AND ${bookingCompetesSql(scope)}
         AND b.start_ms < ${endMs} AND b.end_ms > ${startMs}
         AND (b.host_member_id = ${hostMemberId}
              OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${hostMemberId}))
@@ -999,17 +1008,17 @@ export function memberHeldSql(
   endMs: number,
   now: number,
   exceptUid?: string,
-  lane: string = HOST_LANE,
+  scope: OverlapScope = HOST_SCOPE,
 ) {
   const except = exceptUid ? sql` AND uid <> ${exceptUid}` : sql``;
   return sql`SELECT 1 AS hit FROM slot_reservation
-      WHERE member_id = ${memberId} AND release_at_ms > ${now} AND overlap_lane = ${lane}
+      WHERE member_id = ${memberId} AND release_at_ms > ${now} AND ${holdCompetesSql(scope)}
         AND slot_start_ms < ${endMs} AND slot_end_ms > ${startMs}${except} LIMIT 1`;
 }
 
-function overlapExists(db: Db, hostMemberId: string, startMs: number, endMs: number, lane: string): boolean {
+function overlapExists(db: Db, hostMemberId: string, startMs: number, endMs: number, scope: OverlapScope): boolean {
   // SQLite synchronous read via the native drizzle instance (inside a txn).
-  return !!db.sqlite!.drizzle.get<{ id: string }>(hostOverlapSql(hostMemberId, startMs, endMs, lane));
+  return !!db.sqlite!.drizzle.get<{ id: string }>(hostOverlapSql(hostMemberId, startMs, endMs, scope));
 }
 
 
@@ -1238,9 +1247,10 @@ export async function createBooking(
   // (so it never trips the one-accepted-per-slot overlap/EXCLUDE guard); the
   // FIRST booker falls through to the normal create below.
   const capacity = eventType.seats_per_time_slot ?? 1;
-  // The lane this booking competes in (`overlap-lane.ts`): written on the row
-  // and used by every overlap/hold check below.
+  // The lane this booking is written in, and the scope it competes in
+  // (`overlap-lane.ts`): its lane plus every booking of this same event.
   const lane = overlapLaneFor(eventType);
+  const scope = overlapScopeFor(eventType);
   if (capacity > 1) {
     const existing = await db.get<{
       id: string;
@@ -1313,7 +1323,7 @@ export async function createBooking(
       // event type's seats become. Marked with the seat, in one transaction.
       const markShared = markSharedSql(existing.id, eventType.title);
       const heldElsewhere = args.refuseHeld
-        ? memberHeldSql(member.id, startMs, endMs, seatTime, args.reservationUid, lane)
+        ? memberHeldSql(member.id, startMs, endMs, seatTime, args.reservationUid, scope)
         : null;
       const stillThere = (row: { status: string; start_ms: number | string } | undefined) =>
         !!row && (row.status === 'accepted' || row.status === 'pending') && Number(row.start_ms) === startMs;
@@ -1483,13 +1493,13 @@ export async function createBooking(
 
   // Another caller's hold over this time, when the caller asked for holds to
   // count (`refuseHeld`), checked under the same lock as the overlap below.
-  const heldByOthers = args.refuseHeld ? memberHeldSql(member.id, startMs, endMs, now, args.reservationUid, lane) : null;
+  const heldByOthers = args.refuseHeld ? memberHeldSql(member.id, startMs, endMs, now, args.reservationUid, scope) : null;
 
   if (db.dialect === 'sqlite') {
     // IMMEDIATE: a second API process on the same file waits for this write
     // lock and then sees this booking, as the hold write does.
     const outcome = sqliteBookingWrite<'ok' | 'conflict'>(db, () => {
-      if (overlapExists(db, member.id, startMs, endMs, lane)) return 'conflict';
+      if (overlapExists(db, member.id, startMs, endMs, scope)) return 'conflict';
       if (heldByOthers && db.sqlite!.drizzle.get(heldByOthers)) return 'conflict';
       db.sqlite!.drizzle.run(insertBooking);
       db.sqlite!.drizzle.run(insertAttendee);
@@ -1514,7 +1524,7 @@ export async function createBooking(
       // confirmation) takes it first, so two of them cannot both pass the
       // check below before either commits.
       await tx.execute(sql`SELECT id FROM member WHERE id = ${member.id} FOR UPDATE`);
-      const rows = (await tx.execute(hostOverlapSql(member.id, startMs, endMs, lane))) as unknown as Array<{
+      const rows = (await tx.execute(hostOverlapSql(member.id, startMs, endMs, scope))) as unknown as Array<{
         id: string;
       }>;
       if (rows.length > 0) return true;

@@ -36,7 +36,7 @@ import {
   loadDestinationConnectionRefs,
   normalizeAttendeeEmail,
   normalizeSchedulingMethod,
-  overlapLaneFor,
+  overlapScopeFor,
   replayHostEvent,
   parseJsonColumn,
   scopedIdempotencyKey,
@@ -506,7 +506,7 @@ async function refuseIfHeld(deps: McpToolDeps, resolved: Resolved, startUtc: str
   if (resolved.kind !== 'personal' || !resolved.member) return;
   const startMs = Date.parse(startUtc);
   const endMs = startMs + resolved.eventType.length_minutes * 60_000;
-  if (await heldByAnother(deps.db, resolved.member.id, startMs, endMs, ownReservationUid, overlapLaneFor(resolved.eventType)))
+  if (await heldByAnother(deps.db, resolved.member.id, startMs, endMs, ownReservationUid, overlapScopeFor(resolved.eventType)))
     throw new ToolFailure(
       'SLOT_TAKEN',
       'That time is being held right now, by someone else or by a hold this call did not pass as hold_id.',

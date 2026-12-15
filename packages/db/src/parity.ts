@@ -57,7 +57,13 @@ import {
   lockMembers,
   memberHeldSql,
 } from './repository';
-import { HOST_LANE, overlapLaneFor, overlapLaneForId } from './overlap-lane';
+import {
+  HOST_SCOPE,
+  bookingCompetesSql,
+  overlapScopeFor,
+  overlapScopeForId,
+  type OverlapScope,
+} from './overlap-lane';
 import { effectiveReminders, parseEventReminders, type EventReminder } from './reminders';
 import {
   duplicateGuardApplies,
@@ -202,7 +208,7 @@ export async function reserveSlot(
     uid,
     releaseAtMs,
     now,
-    lane: overlapLaneFor(eventType),
+    scope: overlapScopeFor(eventType),
   });
   if (placed !== 'ok') return { ok: false, reason: placed };
   return { ok: true, uid, releaseAtMs };
@@ -244,22 +250,23 @@ export async function insertHoldGuarded(
     releaseAtMs: number;
     now: number;
     /**
-     * The event's overlap lane (`overlap-lane.ts`): the hold is written in it,
-     * and only holds and bookings in that lane can refuse it. Omitted = the
-     * host lane, as before the option existed.
+     * The event's overlap scope (`overlap-lane.ts`): the hold is written in its
+     * lane, and only holds and bookings in that lane, or of the same event, can
+     * refuse it. Omitted = the host lane, as before the option existed.
      */
-    lane?: string;
+    scope?: OverlapScope;
   },
 ): Promise<'ok' | 'INVALID_SLOT' | 'RATE_LIMITED'> {
-  const lane = h.lane ?? HOST_LANE;
-  const overlap = memberHeldSql(h.memberId, h.startMs, h.endMs, h.now, undefined, lane);
+  const scope = h.scope ?? { ...HOST_SCOPE, eventTypeId: h.eventTypeId };
+  const lane = scope.lane;
+  const overlap = memberHeldSql(h.memberId, h.startMs, h.endMs, h.now, undefined, scope);
   // Any booking of this host over the time (as organizer or co-host) blocks
   // the hold, except this event's own group booking at this start while it
   // still has a seat: while the people on it (`peopleOn`, as the seat write
   // and availability count them, guests included) are fewer than its seats.
   type Booked = { id: string; event_type_id: string | null; start_ms: number | string; metadata: unknown };
   const booked = sql`SELECT b.id, b.event_type_id, b.start_ms, b.metadata FROM booking b
-      WHERE b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
+      WHERE b.status IN ('accepted','pending') AND ${bookingCompetesSql(scope)}
         AND b.start_ms < ${h.endMs} AND b.end_ms > ${h.startMs}
         AND (b.host_member_id = ${h.memberId}
              OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${h.memberId}))`;
@@ -652,8 +659,8 @@ async function hostFreeSlotMs(
     /** The booking being MOVED, dropped from this host's busy set so it cannot
      *  block its own reschedule — its buffers included. */
     excludeBookingId?: string;
-    /** The overlap lane busy is read in (`overlap-lane.ts`). Team events omit it: always the host lane. */
-    lane?: string;
+    /** The overlap scope busy is read in (`overlap-lane.ts`). Team events omit it: always the host lane. */
+    scope?: OverlapScope;
   } = {},
 ): Promise<{ free: Set<number>; reason: AvailabilityEmptyReason | null }> {
   const member = await db.get<{
@@ -679,7 +686,7 @@ async function hostFreeSlotMs(
   // Fail-closed: an unreadable external calendar contributes NO free slots
   // (never offer times we couldn't conflict-check) and reports why.
   let busy: Interval[] = [];
-  const lane = opts.lane ?? HOST_LANE;
+  const scope = opts.scope ?? HOST_SCOPE;
   if (!opts.rulesOnly) {
     // Past both edges by a slot and its buffers; see `busyReadSpan`.
     const read = busyReadSpan(fromMs, toMs, et);
@@ -693,8 +700,8 @@ async function hostFreeSlotMs(
       // A team event is always in the host lane (`overlap-lane.ts`): its stored
       // `allow_concurrent_bookings` is ignored. Only the reschedule picker of a
       // PERSONAL booking passes the event's own lane.
-      ...(await loadBusyForHost(db, host.member_id, read.fromMs, read.toMs, undefined, opts.excludeBookingId, lane)),
-      ...(await loadReservationBusy(db, host.member_id, read.fromMs, read.toMs, now.getTime(), lane)),
+      ...(await loadBusyForHost(db, host.member_id, read.fromMs, read.toMs, undefined, opts.excludeBookingId, scope)),
+      ...(await loadReservationBusy(db, host.member_id, read.fromMs, read.toMs, now.getTime(), scope)),
       ...externalBusy,
     ];
   }
@@ -951,11 +958,11 @@ function memberOverlapSql(
   startMs: number,
   endMs: number,
   exceptBookingId?: string,
-  lane: string = HOST_LANE,
+  scope: OverlapScope = HOST_SCOPE,
 ) {
   const except = exceptBookingId ? sql` AND b.id <> ${exceptBookingId}` : sql``;
   return sql`SELECT b.id FROM booking b
-    WHERE b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
+    WHERE b.status IN ('accepted','pending') AND ${bookingCompetesSql(scope)}
       AND b.start_ms < ${endMs} AND b.end_ms > ${startMs}${except}
       AND (b.host_member_id = ${memberId}
            OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${memberId}))
@@ -1649,7 +1656,8 @@ export async function rescheduleBooking(
   // The lane the booking is written in from now on: its event type's lane as
   // configured now (`overlap-lane.ts`). A host event has no event type, so the
   // host lane. The move is checked, and the row stamped, in this one lane.
-  const lane = await overlapLaneForId(db, b.event_type_id);
+  const scope = await overlapScopeForId(db, b.event_type_id);
+  const lane = scope.lane;
   // A team host may carry its own schedule (`event_type_host.schedule_id`), and
   // that override — not the event type's own schedule — is what the team
   // availability projection resolves against. Validate through the same one, or
@@ -1673,7 +1681,7 @@ export async function rescheduleBooking(
         hostScheduleId: hostScheduleIds.get(hostMemberId),
         startMs: args.newStartMs,
         excludeBookingId: b.id,
-        lane,
+        scope,
         now: args.now,
       });
       if (!bookable) return { ok: false, reason: 'INVALID_SLOT' };
@@ -1730,7 +1738,7 @@ export async function rescheduleBooking(
   // holds its slot just as an accepted one does. Both are what create enforces;
   // the old single-host, accepted-only check was strictly weaker.
   const overlapChecks = assignedHostIds.map((id) =>
-    memberOverlapSql(id, args.newStartMs, newEndMs, b.id, lane),
+    memberOverlapSql(id, args.newStartMs, newEndMs, b.id, scope),
   );
   // Restore the reschedule audit trail: since this is an in-place move (uid
   // stable, no mint-new row), record where it came FROM (the previous start) in
@@ -1883,7 +1891,7 @@ export async function getBookingRescheduleAvailability(
     const { free, reason } = await hostFreeSlotMs(db, host, et, args.fromMs, args.toMs, now, {
       calendar,
       excludeBookingId: b.id,
-      lane: overlapLaneFor(et),
+      scope: overlapScopeFor(et),
     });
     hostSets.push({ isFixed: true, free, reason });
   }
@@ -2006,8 +2014,10 @@ export async function confirmBooking(
   const overlapChecks = hostIds.map(
     (hostId) => sql`SELECT b.id FROM booking b
       WHERE b.status = 'accepted' AND b.id <> ${b.id}
-        -- Only bookings in the confirmed booking's own overlap lane.
-        AND b.overlap_lane = (SELECT me.overlap_lane FROM booking me WHERE me.id = ${b.id})
+        -- Only bookings in the confirmed booking's own overlap lane, or of its
+        -- own event (in any lane): flipping the option rewrites no rows.
+        AND (b.overlap_lane = (SELECT me.overlap_lane FROM booking me WHERE me.id = ${b.id})
+             OR b.event_type_id = (SELECT me.event_type_id FROM booking me WHERE me.id = ${b.id}))
         AND b.start_ms < ${b.end_ms} AND b.end_ms > ${b.start_ms}
         AND (b.host_member_id = ${hostId}
              OR EXISTS (SELECT 1 FROM booking_host bh WHERE bh.booking_id = b.id AND bh.member_id = ${hostId}))

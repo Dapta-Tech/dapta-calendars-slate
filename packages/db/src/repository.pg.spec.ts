@@ -149,6 +149,49 @@ describePg('repository (real Postgres — the tested truth)', () => {
     expect(named.map((r) => r.conname)).toEqual(['booking_no_overlap']);
   });
 
+  it('booking_no_overlap_event: one event never overlaps itself for a host, even across lanes (23P01)', async () => {
+    const account = await getAccountByCode(db, 'acme');
+    const host = `pg-event-host-${run}`;
+    const start = Date.UTC(2030, 2, 1, 15, 0, 0);
+    const end = start + 30 * 60_000;
+    const now = Date.now();
+    const rawInsert = (eventTypeId: string | null, lane: string, s: number, e: number, status = 'accepted') =>
+      db.run(sql`INSERT INTO booking (id, account_id, uid, event_type_id, host_member_id, title, start_ms, end_ms,
+        status, overlap_lane, created_at, updated_at)
+        VALUES (${randomUUID()}, ${account!.id}, ${randomUUID()}, ${eventTypeId}, ${host}, ${'Event'}, ${s}, ${e},
+        ${status}, ${lane}, ${now}, ${now})`);
+    const refused = async (op: Promise<unknown>) => {
+      let code: string | undefined;
+      try {
+        await op;
+      } catch (err) {
+        expect(isExclusionViolation(err)).toBe(true);
+        code = '23P01';
+      }
+      expect(code).toBe('23P01');
+    };
+
+    await rawInsert('evt-a', 'host', start, end);
+    // The same event in another lane (its option was flipped in between): refused, accepted or pending.
+    await refused(rawInsert('evt-a', 'evt-a', start + 5 * 60_000, end + 5 * 60_000));
+    await refused(rawInsert('evt-a', 'evt-a', start, end, 'pending'));
+    // A different event may overlap in a different lane, a host event (no event type) too.
+    await rawInsert('evt-b', 'evt-b', start, end);
+    await rawInsert(null, 'lane-x', start, end);
+    // Cancelled rows do not compete.
+    await rawInsert('evt-a', 'evt-a', start, end, 'cancelled');
+    // The same event on another host is a different tuple.
+    await db.run(sql`INSERT INTO booking (id, account_id, uid, event_type_id, host_member_id, title, start_ms, end_ms,
+      status, overlap_lane, created_at, updated_at)
+      VALUES (${randomUUID()}, ${account!.id}, ${randomUUID()}, ${'evt-a'}, ${host + '-2'}, ${'Event'}, ${start}, ${end},
+      'accepted', ${'evt-a'}, ${now}, ${now})`);
+    const named = await db.all<{ conname: string }>(
+      sql`SELECT conname FROM pg_constraint WHERE conname IN ('booking_no_overlap', 'booking_no_overlap_lane', 'booking_no_overlap_event')
+          AND conrelid = 'booking'::regclass ORDER BY conname`,
+    );
+    expect(named.map((r) => r.conname)).toEqual(['booking_no_overlap', 'booking_no_overlap_event']);
+  });
+
   it('a repeating host event is held by the same guards on every date, written, extended or moved', async () => {
     const account = await getAccountByCode(db, 'acme');
     const host = randomUUID();

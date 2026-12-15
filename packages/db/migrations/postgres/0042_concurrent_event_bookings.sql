@@ -10,15 +10,25 @@
 --     backstop agrees with the app-level check (same host AND same lane AND
 --     overlapping interval). Every existing row is in lane 'host', so for
 --     today's data the new constraint is exactly the old one.
+--   - booking_no_overlap_event: the SAME event never overlaps itself for one
+--     host, whatever lane its rows are in. Flipping allow_concurrent_bookings
+--     rewrites no rows, so a booking made before the flip stays in its old
+--     lane; the lane constraint alone would let the event take a second
+--     booking at the same time (different lanes, no conflict) and a
+--     single-capacity event would be double-booked. A group event's seats are
+--     extra attendees on ONE booking row (createBooking), never a second row of
+--     the slot, so this does not touch seats; host events (no event_type_id)
+--     are out of scope by the WHERE and keep their lane rule alone.
 --
 -- Migration safety (live `booking` table; RISKY if done naively, so ordered):
 --   1. ADD COLUMN ... NOT NULL DEFAULT <constant> is metadata-only on
 --      Postgres 11+: no table rewrite, a momentary ACCESS EXCLUSIVE lock.
---   2. The NEW constraint is added FIRST, under a temporary name. Building its
---      GiST index scans the table under a SHARE ROW EXCLUSIVE lock (blocks
---      writes, not reads): milliseconds at today's size. It cannot fail on
---      existing data: every row is in lane 'host', so it admits exactly what
---      the old constraint admitted.
+--   2. The NEW constraints are added FIRST (the lane one under a temporary
+--      name). Each GiST index build scans the table under a SHARE ROW EXCLUSIVE
+--      lock (blocks writes, not reads): milliseconds at today's size. Neither
+--      can fail on existing data: every row is in lane 'host', so they admit
+--      exactly what the old constraint admitted (the event one is implied by
+--      it: same host and overlapping already conflicts).
 --   3. Only then is the old constraint dropped, so the table is never without
 --      a double-booking guard. The script runs as one implicit transaction
 --      (simple-query multi-statement), so if any step fails or hits a timeout
@@ -41,6 +51,13 @@ ALTER TABLE booking ADD CONSTRAINT booking_no_overlap_lane
     overlap_lane WITH =,
     int8range(start_ms, end_ms, '[)') WITH &&
   ) WHERE (status IN ('accepted', 'pending') AND host_member_id IS NOT NULL);
+
+ALTER TABLE booking ADD CONSTRAINT booking_no_overlap_event
+  EXCLUDE USING gist (
+    host_member_id WITH =,
+    event_type_id WITH =,
+    int8range(start_ms, end_ms, '[)') WITH &&
+  ) WHERE (status IN ('accepted', 'pending') AND host_member_id IS NOT NULL AND event_type_id IS NOT NULL);
 
 ALTER TABLE booking DROP CONSTRAINT booking_no_overlap;
 ALTER TABLE booking RENAME CONSTRAINT booking_no_overlap_lane TO booking_no_overlap;

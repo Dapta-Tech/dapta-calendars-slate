@@ -19,7 +19,7 @@ import {
   peopleRowsSql,
   scopedIdempotencyKey,
 } from './repository';
-import { overlapLaneForId } from './overlap-lane';
+import { bookingCompetesSql, overlapScopeForId } from './overlap-lane';
 
 export interface CalendarConnectionRow {
   id: string;
@@ -706,8 +706,10 @@ export async function rescheduleBookingV2(
   // hours. A personal event has no host rows, so this stays empty and
   // `isSlotBookable` resolves the event type's schedule exactly as before.
   // The successor is written in its event type's lane as configured now (a
-  // host event has no event type: the host lane); the move is checked in it.
-  const lane = await overlapLaneForId(db, source.event_type_id);
+  // host event has no event type: the host lane); the move is checked in that
+  // lane and against every booking of the same event, in any lane.
+  const scope = await overlapScopeForId(db, source.event_type_id);
+  const lane = scope.lane;
   const hostScheduleIds = new Map<string, string | null>();
   if (source.event_type_id)
     for (const row of await db.all<{ member_id: string; schedule_id: string | null }>(
@@ -726,7 +728,7 @@ export async function rescheduleBookingV2(
         hostScheduleId: hostScheduleIds.get(hostMemberId),
         startMs: args.newStartMs,
         excludeBookingId: source.id,
-        lane,
+        scope,
       });
       if (!bookable) return { ok: false, reason: 'INVALID_SLOT' };
     }
@@ -776,7 +778,7 @@ export async function rescheduleBookingV2(
   const hostConflictQueries = hostIds.map(
     (hostMemberId) => sql`SELECT b.id FROM booking b
       WHERE b.id <> ${source.id}
-        AND b.status IN ('accepted','pending') AND b.overlap_lane = ${lane}
+        AND b.status IN ('accepted','pending') AND ${bookingCompetesSql(scope)}
         AND b.start_ms < ${newEndMs} AND b.end_ms > ${args.newStartMs}
         AND (b.host_member_id = ${hostMemberId}
           OR EXISTS (
@@ -787,7 +789,7 @@ export async function rescheduleBookingV2(
   );
   if (args.refuseHeld) {
     const heldAt = Date.now();
-    for (const hostMemberId of hostIds) hostConflictQueries.push(memberHeldSql(hostMemberId, args.newStartMs, newEndMs, heldAt, undefined, lane));
+    for (const hostMemberId of hostIds) hostConflictQueries.push(memberHeldSql(hostMemberId, args.newStartMs, newEndMs, heldAt, undefined, scope));
   }
   const updateOld = sql`UPDATE booking
     SET status = 'cancelled', rescheduled = 1, rescheduled_to_uid = ${newUid},
