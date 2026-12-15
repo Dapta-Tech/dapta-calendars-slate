@@ -293,6 +293,7 @@ describe('the team event editor saves each host priority', () => {
     schedulingType: 'round_robin',
     requiresConfirmation: false,
     preventDuplicateBookings: false,
+    allowConcurrentBookings: false,
     seatsPerTimeSlot: null,
     bookingFields: [],
     reminders: [],

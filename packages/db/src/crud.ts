@@ -82,6 +82,10 @@ export interface EventTypeView {
   /** Duplicate-booking guard (#69). False on every event type that has never
    *  been switched on, which is all of them until a host does it. */
   preventDuplicateBookings: boolean;
+  /** Bookings of this event do not block the host's other events, and theirs do
+   *  not block it (`overlap-lane.ts`). False on every event type nobody switched
+   *  on. Personal events only: always false for a team event. */
+  allowConcurrentBookings: boolean;
   seatsPerTimeSlot: number | null;
   bookingFields: unknown[];
   /** Reminders + follow-up owned by this event type (#68). NULL in the column
@@ -137,6 +141,7 @@ interface EventTypeDbRow {
   slot_interval: number | null;
   requires_confirmation: number;
   prevent_duplicate_bookings: number;
+  allow_concurrent_bookings: number;
   seats_per_time_slot: number | null;
   booking_fields: unknown;
   reminders: unknown;
@@ -152,7 +157,7 @@ interface EventTypeDbRow {
 const ET_COLS = sql`id, member_id, team_id, slug, title, description, length_minutes, locations,
   schedule_id, hidden, scheduling_type, rr_distribution, minimum_booking_notice, booking_window_days,
   before_event_buffer, after_event_buffer, slot_interval, requires_confirmation, prevent_duplicate_bookings,
-  seats_per_time_slot, booking_fields, reminders, destination_calendar_id,
+  allow_concurrent_bookings, seats_per_time_slot, booking_fields, reminders, destination_calendar_id,
   crm_property_mappings, calendar_title_template, calendar_description_template,
   success_redirect_url, success_redirect_data, tracking`;
 
@@ -204,6 +209,8 @@ async function toEventTypeView(
     slotInterval: r.slot_interval,
     requiresConfirmation: !!r.requires_confirmation,
     preventDuplicateBookings: !!r.prevent_duplicate_bookings,
+    // v1 scope: a team event ignores the option (`overlapLaneFor`), so it reads as off.
+    allowConcurrentBookings: !!r.allow_concurrent_bookings && r.team_id == null,
     seatsPerTimeSlot: r.seats_per_time_slot,
     bookingFields: parseJsonColumn<unknown[]>(r.booking_fields, []),
     reminders: effectiveReminders(parseEventReminders(r.reminders)),
@@ -331,6 +338,9 @@ export interface EventTypeInputRepo {
   /** Duplicate-booking guard (#69). UNDEFINED on create ⇒ off, matching every
    *  event type that already exists. */
   preventDuplicateBookings?: boolean;
+  /** Allow bookings at the same time as the host's other events. UNDEFINED on
+   *  create ⇒ off. Personal events only: ignored (stored off) for a team event. */
+  allowConcurrentBookings?: boolean;
   seatsPerTimeSlot?: number | null;
   bookingFields?: unknown[];
   /** Reminders + follow-up (#68). UNDEFINED on create ⇒ the shipped pre-fill
@@ -397,7 +407,7 @@ export async function createEventType(
   const insert = sql`INSERT INTO event_type (id, account_id, member_id, team_id, slug, title, description,
           length_minutes, locations, schedule_id, hidden, scheduling_type, rr_distribution, booking_fields, reminders,
           minimum_booking_notice, booking_window_days, before_event_buffer, after_event_buffer, slot_interval,
-          requires_confirmation, prevent_duplicate_bookings, seats_per_time_slot,
+          requires_confirmation, prevent_duplicate_bookings, allow_concurrent_bookings, seats_per_time_slot,
           destination_calendar_id, crm_property_mappings, calendar_title_template,
           calendar_description_template, success_redirect_url, success_redirect_data, tracking, created_at)
         VALUES (${id}, ${accountId}, ${ownerMemberId}, ${input.teamId ?? null},
@@ -409,6 +419,7 @@ export async function createEventType(
           ${input.minimumBookingNotice ?? 120}, ${input.bookingWindowDays ?? null},
           ${input.beforeEventBuffer ?? 0}, ${input.afterEventBuffer ?? 0}, ${input.slotInterval ?? null},
           ${input.requiresConfirmation ? 1 : 0}, ${input.preventDuplicateBookings ? 1 : 0},
+          ${input.allowConcurrentBookings && !input.teamId ? 1 : 0},
           ${input.seatsPerTimeSlot ?? null}, ${destinationCalendarId},
           ${jsonParam(db, input.crmPropertyMappings ?? null)},
           ${templateOrNull(input.calendarTitleTemplate)}, ${templateOrNull(input.calendarDescriptionTemplate)},
@@ -465,6 +476,9 @@ export async function updateEventType(
   if (input.requiresConfirmation !== undefined) set('requires_confirmation', sql`${input.requiresConfirmation ? 1 : 0}`);
   if (input.preventDuplicateBookings !== undefined)
     set('prevent_duplicate_bookings', sql`${input.preventDuplicateBookings ? 1 : 0}`);
+  // Personal events only (v1): a team event stores off whatever is sent.
+  if (input.allowConcurrentBookings !== undefined)
+    set('allow_concurrent_bookings', sql`${input.allowConcurrentBookings && !existing.teamId ? 1 : 0}`);
   if (input.seatsPerTimeSlot !== undefined) set('seats_per_time_slot', sql`${input.seatsPerTimeSlot ?? null}`);
   if (input.bookingFields !== undefined) set('booking_fields', jsonParam(db, input.bookingFields ?? null));
   // `null` is a deliberate "no mappings" and lands as NULL, which reads back as
