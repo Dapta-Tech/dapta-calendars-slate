@@ -34,6 +34,7 @@ import {
   hashApiValue,
   hostEventAttendees,
   loadDestinationConnectionRefs,
+  normalizeAttendeeEmail,
   normalizeSchedulingMethod,
   replayHostEvent,
   parseJsonColumn,
@@ -65,7 +66,7 @@ import type { AnalyticsEffects } from '../analytics-effects';
 import type { MachinePrincipal } from '../auth.service';
 import type { BookingService } from '../booking.service';
 import type { CalendarEffects } from '../calendar-effects';
-import type { CalV2Service } from '../cal-v2.service';
+import { replayableMailbox, type CalV2Service } from '../cal-v2.service';
 import type { CalV2PilotService } from '../cal-v2-pilot.service';
 import type { CrmPropertyCatalogService } from '../crm-property-catalog';
 import { isServiceError } from '../http';
@@ -218,7 +219,9 @@ const answers = z
   .optional()
   .describe('Answers to the event type\'s intake questions, keyed by question name (see list_event_types).');
 
-const bookingEmail = z.string().max(254).refine(isBookingEmail, 'Invalid booking email.');
+// Let previously valid mailboxes reach the replay checks. Fresh writes
+// validate with isBookingEmail after looking up the original request.
+const bookingEmail = z.string().max(254).refine(replayableMailbox, 'Invalid booking email.').transform((email) => email.trim());
 
 const attendee = z.object({
   name: z.string().min(1).max(200),
@@ -997,6 +1000,18 @@ const bookMeeting: ToolDef = {
         holdId: args.hold_id,
       }),
     );
+    const storedKey = `mcp:${namespaceHash}`;
+    const validEmail = isBookingEmail(args.attendee.email);
+    const invalidEmail = () => new ToolFailure('INVALID_ARGUMENT', 'Invalid attendee email.');
+    // A fresh invalid request must not consume its key. An old booking can
+    // outlive the 24-hour response cache, so look for either replay source.
+    if (!validEmail) {
+      const prior = await deps.db.get(sql`SELECT 1 FROM api_idempotency
+        WHERE namespace_hash = ${namespaceHash} AND expires_at > ${Date.now()}
+        UNION ALL SELECT 1 FROM booking WHERE account_id = ${accountId}
+          AND idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`);
+      if (!prior) throw invalidEmail();
+    }
     const claim = await claimApiIdempotency(deps.db, {
       namespaceHash,
       accountId,
@@ -1014,7 +1029,6 @@ const bookMeeting: ToolDef = {
     });
     if (claim.statusCode != null && claim.statusCode < 400) return answer({ ...(claim.responseBody as BookMeetingData), replayed: true });
     const who = { name: args.attendee.name, email: args.attendee.email, timeZone: tz };
-    const storedKey = `mcp:${namespaceHash}`;
     // Two calls with this key can run at once (a retry after a timeout, a
     // client that sends twice), so several attempts can hold this record. A
     // booking under the key is the truth: its success is stored over an open
@@ -1050,7 +1064,7 @@ const bookMeeting: ToolDef = {
               AND b.idempotency_key = ${scopedIdempotencyKey(accountId, storedKey)} LIMIT 1`,
       );
       if (!prior) return null;
-      if (Number(prior.start_ms) !== Date.parse(startUtc) || (prior.email ?? '').toLowerCase() !== args.attendee.email.toLowerCase())
+      if (Number(prior.start_ms) !== Date.parse(startUtc) || normalizeAttendeeEmail(prior.email) !== normalizeAttendeeEmail(args.attendee.email))
         throw failureFor('IDEMPOTENCY_KEY_REUSED', 'That idempotency_key was already used with different arguments.');
       const b = await deps.calV2.bookingResponse(accountId, prior.uid);
       return finish({
@@ -1077,6 +1091,7 @@ const bookMeeting: ToolDef = {
       const stored = claim.responseBody as { error: string; message: string };
       throw failureFor(stored.error, stored.message);
     }
+    if (!validEmail) throw invalidEmail();
     // Booked with this workspace's own credential (API key or OAuth token), it is
     // an API booking for product analytics, like the REST machine API. A keyless
     // call, or one with another workspace's credential, books like the public
@@ -3125,7 +3140,7 @@ const createEventInput = z.object({
     .optional()
     .describe(`Length in minutes (${HOST_EVENT_MIN_MINUTES} to ${HOST_EVENT_MAX_MINUTES}), instead of end.`),
   attendees: z
-    .array(z.string().email().max(254))
+    .array(bookingEmail)
     .max(HOST_EVENT_MAX_ATTENDEES)
     .optional()
     .describe(
@@ -3594,7 +3609,7 @@ const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 const checkAvailabilityInput = z.object({
   attendees: z
-    .array(z.string().email().max(254))
+    .array(z.string().max(254).refine(isBookingEmail, 'Invalid email.').transform((email) => email.trim()))
     .min(1)
     .max(20)
     .describe('The people to check, by email (1 to 20). The host is always checked too.'),

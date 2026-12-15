@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sql } from '@slate/db';
+import { hashApiValue, sql } from '@slate/db';
+import { stableStringify } from './support';
 import { bootHarness, errorText, idem, structured, type Harness } from './mcp-harness';
 import { publicToolNames } from './tools';
 
@@ -10,7 +11,7 @@ type Slots = { days: { slots: { start: string; start_utc: string }[] }[]; event_
 
 let h: Harness;
 beforeAll(async () => {
-  h = await bootHarness({ MCP_WRITE_RATE_LIMIT_CAPACITY: '200', MCP_RATE_LIMIT_CAPACITY: '500' });
+  h = await bootHarness({ RATE_LIMIT_CAPACITY: '500', MCP_WRITE_RATE_LIMIT_CAPACITY: '200', MCP_RATE_LIMIT_CAPACITY: '500' });
 });
 afterAll(async () => {
   await h.close();
@@ -165,11 +166,28 @@ describe('public tools without a key', () => {
       answers: { company: 'Initech' },
       idempotency_key: idem('public-book-0001'),
     };
+    const invalid = { ...args, attendee: { ...args.attendee, email: 'guest@example-.org' } };
+    const before = await h.db.get(sql`SELECT COUNT(*) AS n FROM api_idempotency`);
+    expect(errorText(await client.callTool({ name: 'book_meeting', arguments: invalid }))).toContain('INVALID_ARGUMENT');
+    expect(await h.db.get(sql`SELECT COUNT(*) AS n FROM api_idempotency`)).toEqual(before);
     const first = structured<{ booking: { uid: string }; replayed: boolean }>(await client.callTool({ name: 'book_meeting', arguments: args }));
     expect(first.replayed).toBe(false);
     const again = structured<{ booking: { uid: string }; replayed: boolean }>(await client.callTool({ name: 'book_meeting', arguments: args }));
     expect(again.booking.uid).toBe(first.booking.uid);
     expect(again.replayed).toBe(true);
+    // Simulate a completed pre-validation request with a now-invalid mailbox.
+    const hash = (email: string) => hashApiValue(stableStringify({
+      page: { accountCode: 'acme', kind: 'personal', owner: 'alex-rivera', slug: 'intro-call' },
+      startUtc: slot.start_utc,
+      language: 'en',
+      attendee: { name: args.attendee.name, email, timeZone: args.attendee.time_zone },
+      answers: args.answers,
+    }));
+    await h.db.run(sql`UPDATE api_idempotency SET request_hash = ${hash(invalid.attendee.email)}
+      WHERE path = 'book_meeting' AND request_hash = ${hash(args.attendee.email)}`);
+    expect(structured(await client.callTool({ name: 'book_meeting', arguments: invalid }))).toMatchObject({
+      replayed: true, booking: { uid: first.booking.uid },
+    });
     const clash = errorText(
       await client.callTool({
         name: 'book_meeting',
@@ -243,7 +261,7 @@ describe('public tools without a key', () => {
       },
     ];
     for (const c of cases) {
-      const args = { ...c, attendee: { name: 'Hal Half', email: 'hal@example.org', time_zone: 'UTC' } };
+      const args = { ...c, attendee: { name: 'Hal Half', email: '  Hál@bücher.example  ', time_zone: 'UTC' } };
       const first = structured<{ booking: { uid: string } }>(await client.callTool({ name: 'book_meeting', arguments: args }));
       // The first attempt committed the booking but never recorded its result (a timeout, a crash).
       await h.db.run(sql`UPDATE api_idempotency SET status_code = NULL, response_body = NULL WHERE path = 'book_meeting' AND status_code = 201`);
