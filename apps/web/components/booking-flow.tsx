@@ -56,7 +56,7 @@ function seedForField(field: BookingField, value: string): string {
   if (field.type === 'number') return isPlainNumber(value.trim()) ? value.trim() : '';
   return value;
 }
-import { attendeeSchema, BOOKING_PREFILL_ANSWER_PREFIX, type BookingField, type BookingPrefill, type BookingUtm } from '@slate/types';
+import { BOOKING_PREFILL_ANSWER_PREFIX, type BookingField, type BookingPrefill, type BookingUtm } from '@slate/types';
 import {
   bookAction,
   meetingLinkAction,
@@ -539,8 +539,7 @@ export function BookingFlow({
     return () => clearTimeout(timer);
   }, [bookedUid, redirectTo]);
 
-  const validEmail = () =>
-    isBookingEmail(email) && (mode === 'team' || attendeeSchema.shape.email.safeParse(email.trim()).success);
+  const validEmail = () => isBookingEmail(email);
 
   /** Full client-side gate, replacing native validation (noValidate): native
    *  bubbles doubled up with the inline errors and can't be themed. Returns

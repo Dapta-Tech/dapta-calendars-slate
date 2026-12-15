@@ -371,6 +371,9 @@ importers:
       '@slate/engine':
         specifier: workspace:*
         version: link:../engine
+      '@slate/shared':
+        specifier: workspace:*
+        version: link:../shared
       zod:
         specifier: ^3.24.1
         version: 3.25.76

@@ -153,6 +153,42 @@ describe('#104 — booking idempotency keys are account-scoped', () => {
     expect(aReplay.booking.attendee.email).not.toBe(b.email);
   });
 
+  it('replays a legacy address but rejects the same address on a fresh key at index zero', async () => {
+    const t = await tenant('legacy');
+    const start = await firstSlotMs(t);
+    const first = await book(t, start, KEY);
+    if (!first.ok) throw new Error('setup');
+    const email = 'sam@example-.org';
+    await db.run(sql`UPDATE booking_attendee SET email = ${email}, email_normalized = ${email}
+      WHERE booking_id = (SELECT id FROM booking WHERE uid = ${first.booking.uid})`);
+
+    expect(await book({ ...t, email }, start, KEY)).toMatchObject({
+      ok: true,
+      deduplicated: true,
+      manageToken: '',
+      booking: { uid: first.booking.uid, attendee: { email } },
+    });
+    expect(await book({ ...t, email }, start, 'fresh')).toEqual({
+      ok: false,
+      reason: 'INVALID',
+      message: 'attendees[0].email: Invalid email',
+    });
+  });
+
+  it('refuses a key belonging to another event in the same account', async () => {
+    const t = await tenant('two-events');
+    const start = await firstSlotMs(t);
+    const first = await book(t, start, KEY);
+    if (!first.ok) throw new Error('setup');
+    const member = await db.get<{ id: string }>(
+      sql`SELECT id FROM member WHERE account_id = ${t.accountId} AND handle = ${t.handle}`,
+    );
+    const slug = 'follow-up';
+    const other = await createEventType(db, t.accountId, member!.id, { slug, title: 'Follow-up', lengthMinutes: 30 });
+    expect(other.ok).toBe(true);
+    expect(await book({ ...t, slug }, start, KEY)).toEqual({ ok: false, reason: 'IDEMPOTENCY_KEY_REUSED' });
+  });
+
   it('a key an account never used replays nothing from another account', async () => {
     const a = await tenant('alpha');
     const b = await tenant('beta');

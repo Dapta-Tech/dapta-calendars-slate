@@ -10,6 +10,7 @@ import {
   listCalendarConnections,
   listProviderCalendars,
   markProviderCalendarSyncError,
+  normalizeAttendeeEmail,
   parseJsonColumn,
   rescheduleBookingV2,
   sql,
@@ -20,7 +21,14 @@ import { isValidTimeZone } from "@slate/shared";
 import { z } from "zod";
 import { BookingService } from "./booking.service";
 import { CalendarEffects } from "./calendar-effects";
-import { CalV2Service, compatibilityId, guestEmailSchema, v2Error } from "./cal-v2.service";
+import {
+  CalV2Service,
+  compatibilityId,
+  guestEmailSchema,
+  newGuestEmailSchema,
+  replayableMailbox,
+  v2Error,
+} from "./cal-v2.service";
 import { stableStringify } from "./stable-stringify";
 import { DB } from "./tokens";
 
@@ -56,7 +64,7 @@ const cancelSchema = z
 const rescheduleSchema = z
   .object({
     start: z.string().datetime({ offset: true }),
-    rescheduledBy: z.string().email().optional(),
+    rescheduledBy: z.string().refine(replayableMailbox, "Invalid rescheduler email.").optional(),
     reschedulingReason: z.string().max(1000).optional(),
   })
   .strict();
@@ -436,15 +444,36 @@ export class CalV2PilotService {
       idempotencyKey?: string;
       request: unknown;
       statusCode: number;
+      validateWrite?: () => void;
     },
     operation: (storedKey?: string) => Promise<T>,
   ): Promise<T> {
-    if (!args.idempotencyKey) return operation();
+    if (!args.idempotencyKey) {
+      args.validateWrite?.();
+      return operation();
+    }
     const key = idempotencyKeySchema.parse(args.idempotencyKey);
     const namespaceHash = hashApiValue(
       `${args.accountId}:${args.keyId}:${args.method}:${args.path}:${key}`,
     );
     const bodyHash = requestHash(args.request);
+    if (args.validateWrite) {
+      // A completed operation can predate today's validation. Never claim
+      // and delete a key for invalid input while another retry reads it.
+      const previous = await this.db.get<{
+        request_hash: string;
+        status_code: number | null;
+        response_body: unknown;
+      }>(
+        sql`SELECT request_hash, status_code, response_body FROM api_idempotency
+            WHERE namespace_hash = ${namespaceHash} AND expires_at > ${Date.now()} LIMIT 1`,
+      );
+      if (previous && previous.request_hash !== bodyHash)
+        v2Error(409, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key was already used with a different request.");
+      if (previous?.status_code != null)
+        return parseJsonColumn<T>(previous.response_body, null as T);
+      args.validateWrite();
+    }
     const claim = await claimApiIdempotency(this.db, {
       namespaceHash,
       accountId: args.accountId,
@@ -576,13 +605,25 @@ export class CalV2PilotService {
     allowedEventTypeIds?: string[] | null,
   ) {
     const body = addGuestsSchema.parse(raw);
-    await this.cal.bookingResponse(accountId, uid, allowedEventTypeIds);
+    const booking = await this.cal.bookingResponse(accountId, uid, allowedEventTypeIds);
     return this.mutate(
       {
         accountId,
         keyId,
         method: "POST",
         path: `/v2/bookings/${uid}/guests`,
+        validateWrite: () => {
+          // Match the repository's dedupe rule, including old addresses
+          // which would be refused if they were added for the first time.
+          const existing = new Set(
+            [...booking.guests, ...booking.attendees.map((a) => a.email)]
+              .map(normalizeAttendeeEmail),
+          );
+          body.guests.forEach(({ email }, index) => {
+            if (!existing.has(normalizeAttendeeEmail(email)))
+              newGuestEmailSchema.parse(email, { path: ["guests", index, "email"] });
+          });
+        },
         idempotencyKey,
         request: body,
         statusCode: 200,

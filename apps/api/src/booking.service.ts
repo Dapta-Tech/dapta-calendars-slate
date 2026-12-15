@@ -37,6 +37,7 @@ import {
   rescheduleAvailabilityQuerySchema,
   clampAvailabilityWindow,
   createBookingSchema,
+  attendeeSchema,
   releaseSlotSchema,
   reserveSlotSchema,
   teamAvailabilityQuerySchema,
@@ -65,6 +66,9 @@ export type ServiceError = { error: string; message: string; status: number };
  * classify. Every caller that hands the service a key inherits the check.
  */
 const contextIdempotencyKeySchema = z.string().min(1).max(200);
+const retryableBookingSchema = createBookingSchema.extend({
+  attendee: createBookingSchema.shape.attendee.or(attendeeSchema),
+});
 
 /**
  * The duplicate-booking guard's public message (#69), shared by the personal
@@ -487,7 +491,9 @@ export class BookingService {
       refuseHeld?: boolean;
     },
   ): Promise<BookingView | ServiceError> {
-    const input = createBookingSchema.parse(raw);
+    // Let an old, previously accepted address reach the scoped replay check.
+    // The repository validates every new write with the current booking rule.
+    const input = (context?.idempotencyKey ? retryableBookingSchema : createBookingSchema).parse(raw);
     const outcome = await createBooking(
       this.db,
       {
@@ -517,6 +523,8 @@ export class BookingService {
     );
 
     if (!outcome.ok) {
+      if (outcome.reason === 'IDEMPOTENCY_KEY_REUSED')
+        return { error: 'IDEMPOTENCY_KEY_REUSED', message: 'Key already used for another event type.', status: 409 };
       if (outcome.reason === 'NOT_FOUND')
         return {
           error: 'NOT_FOUND',
