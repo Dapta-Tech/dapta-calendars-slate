@@ -465,6 +465,7 @@ export class BookingService {
        * repository namespaces it by account before storing.
        */
       idempotencyKey?: string;
+      expectedEventTypeId?: string;
       /**
        * A one-off link token (#110), from the `X-One-Off-Token` header.
        *
@@ -509,6 +510,7 @@ export class BookingService {
         locale: context && 'locale' in context ? context.locale : (input.attendee.language ?? input.locale),
         metadata: context?.metadata,
         reservationUid: input.reservationUid,
+        expectedEventTypeId: context?.expectedEventTypeId,
         idempotencyKey: context?.idempotencyKey
           ? contextIdempotencyKeySchema.parse(context.idempotencyKey)
           : undefined,
@@ -1102,6 +1104,7 @@ export class BookingService {
       /** Analytics only; see `book()`. */
       analyticsChannel?: BookingChannel;
       idempotencyKey?: string;
+      expectedEventTypeId?: string;
       oneOffToken?: string;
       /** The invitee's language when the caller knows it; see `book()`. */
       locale?: 'en' | 'es' | null;
@@ -1124,6 +1127,7 @@ export class BookingService {
             ? context.locale
             : (languageOf(body.attendee) ?? (typeof body.locale === 'string' ? body.locale : undefined)),
         metadata: body.metadata,
+        expectedEventTypeId: context?.expectedEventTypeId,
         idempotencyKey: context?.idempotencyKey
           ? contextIdempotencyKeySchema.parse(context.idempotencyKey)
           : undefined,

@@ -825,7 +825,7 @@ export class CalV2Service {
             // and the holder of the idempotency key (#104). Both passed as
             // CONTEXT, never on the body: the public controller forwards an
             // unvalidated `@Body()` into that same parameter.
-            { apiKeyWrite: true, idempotencyKey: storedKey, locale: bookerLocale },
+            { apiKeyWrite: true, expectedEventTypeId: resolved.eventType.id, idempotencyKey: storedKey, locale: bookerLocale },
           )
         : await this.bookings.book(
             {
@@ -853,6 +853,7 @@ export class CalV2Service {
               additionalAttendees,
               metadata: internalMetadata,
               apiKeyWrite: true,
+              expectedEventTypeId: resolved.eventType.id,
               idempotencyKey: storedKey,
               locale: bookerLocale,
               ...(internal.refuseHeld ? { refuseHeld: true } : {}),

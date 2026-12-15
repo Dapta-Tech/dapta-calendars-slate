@@ -452,6 +452,26 @@ describe("Cal-compatible v2 R1 contract", () => {
     expect(Number(count?.count)).toBe(1);
   });
 
+  it.each(["personal", "team"])("refuses a reassigned %s slug before writing a booking", async (kind) => {
+    const eventTypeId = kind === "personal" ? introEventTypeId : teamEventTypeId;
+    const start = await firstStart(eventTypeId);
+    const target = await service.resolveEvent(accountId, { eventTypeId });
+    const originalId = randomUUID();
+    // Authorization saw the old ID. By the repository lookup the same
+    // handle and slug resolve to a different (real, bookable) event.
+    vi.spyOn(service, "resolveEvent").mockResolvedValueOnce({
+      ...target, eventType: { ...target.eventType, id: originalId },
+    });
+    const count = () => db.get(sql`SELECT COUNT(*) AS n FROM booking`);
+    const before = await count();
+    await expect(service.createBooking(accountId, {
+      eventTypeId: originalId, start,
+      attendee: { name: "Customer", email: "customer@example.org", timeZone: "UTC" },
+      bookingFieldsResponses: { company: "Example" },
+    }, "reassigned", [originalId])).rejects.toMatchObject({ status: 404 });
+    expect(await count()).toEqual(before);
+  });
+
   it("rejects group events before a keyed request can take any seats", async () => {
     const start = await firstStart();
     await db.run(sql`UPDATE event_type SET seats_per_time_slot = 3 WHERE id = ${introEventTypeId}`);
