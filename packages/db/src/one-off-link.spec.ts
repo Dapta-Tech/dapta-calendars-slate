@@ -7,6 +7,7 @@ import { seed } from './seed';
 import { createBooking, getAvailability } from './repository';
 import { cancelBooking, createTeamBooking, getTeamAvailability, reserveSlot } from './parity';
 import { createEventType, createTeam, deleteEventType } from './crud';
+import { removeMember } from './members';
 import {
   consumeOneOffLink,
   getOneOffLinkByToken,
@@ -580,5 +581,18 @@ describe('one-off links (SQLite in-memory)', () => {
     expect(await deleteEventType(db, accountId, gone)).toBe(true);
     expect(await getOneOffLinkByToken(db, a!.token)).toBeUndefined();
     expect(await getOneOffLinkByToken(db, b!.token)).toBeDefined();
+  });
+
+  it("removing a member deletes their events' links, and only theirs", async () => {
+    const alexEvent = await makePersonalEvent('alex-hidden');
+    const jordanEvent = await createEventType(db, accountId, jordanId, {
+      slug: 'jordan-hidden', title: 'jordan-hidden', lengthMinutes: 30, scheduleId: null, hidden: true,
+    });
+    if (!jordanEvent.ok) throw new Error('event create failed');
+    const a = await mintOneOffLink(db, { accountId, eventTypeId: alexEvent });
+    const j = await mintOneOffLink(db, { accountId, eventTypeId: jordanEvent.value.id });
+    expect((await removeMember(db, accountId, jordanId)).ok).toBe(true);
+    expect(await getOneOffLinkByToken(db, j!.token)).toBeUndefined();
+    expect(await getOneOffLinkByToken(db, a!.token)).toBeDefined();
   });
 });
