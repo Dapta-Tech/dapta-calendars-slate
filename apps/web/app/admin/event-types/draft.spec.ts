@@ -28,6 +28,7 @@ const PERSONAL: EventType = {
   schedulingType: null,
   requiresConfirmation: true,
   preventDuplicateBookings: true,
+  allowConcurrentBookings: true,
   seatsPerTimeSlot: 3,
   bookingFields: [
     { name: 'company', label: 'Company', type: 'text', required: true },
@@ -104,6 +105,7 @@ describe('toPayload: an unchanged event saves what it already has', () => {
       scheduleId: 'sched-1',
       requiresConfirmation: true,
       preventDuplicateBookings: true,
+      allowConcurrentBookings: true,
       hidden: true,
       bookingFields: [
         { name: 'company', label: 'Company', type: 'text', required: true, defaultCountry: undefined, options: undefined },
@@ -150,6 +152,8 @@ describe('toPayload: an unchanged event saves what it already has', () => {
     ]);
     expect(p).not.toHaveProperty('teamId');
     expect(p).not.toHaveProperty('conflictCalendarIds');
+    // Concurrent bookings are a personal-event option (v1): a team save never sends it.
+    expect(p).not.toHaveProperty('allowConcurrentBookings');
   });
 
   it('a new team event carries its team', () => {
@@ -176,6 +180,7 @@ describe('the new-event defaults', () => {
       seats: '',
       scheduleId: '',
       hidden: false,
+      allowConcurrentBookings: false,
       reminders: defaultEventReminders(),
       destinationId: 'cal-1',
     });
