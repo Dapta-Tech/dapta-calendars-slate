@@ -147,6 +147,9 @@ export async function deleteEventTypeAction(id: string): Promise<ActionResult> {
   try {
     await adminApi.deleteEventType(id);
     revalidatePath('/admin/event-types');
+    // A team event also lists on its team page, and the team's own Delete
+    // depends on it being gone.
+    revalidatePath('/admin/teams', 'layout');
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e); // let a 401→/login redirect through

@@ -360,6 +360,11 @@ export async function removeMember(
           AND (member_id = ${memberId}
             OR event_type_id IN (SELECT id FROM event_type WHERE account_id = ${accountId} AND member_id = ${memberId}))`,
   );
+  // Their events' one-off links go with the events (tokens are stored in clear).
+  await db.run(
+    sql`DELETE FROM one_off_link WHERE account_id = ${accountId}
+          AND event_type_id IN (SELECT id FROM event_type WHERE account_id = ${accountId} AND member_id = ${memberId})`,
+  );
   await db.run(sql`DELETE FROM event_type WHERE account_id = ${accountId} AND member_id = ${memberId}`);
   await db.run(sql`DELETE FROM connected_calendar WHERE account_id = ${accountId} AND member_id = ${memberId}`);
   await db.run(sql`DELETE FROM slot_reservation WHERE account_id = ${accountId} AND member_id = ${memberId}`);
