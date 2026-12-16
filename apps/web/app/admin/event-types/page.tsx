@@ -54,7 +54,7 @@ export default async function EventTypesPage() {
         {eventTypes.map((et) => (
           <li
             key={et.id}
-            className="flex items-center justify-between gap-field rounded-md border border-border bg-card p-card"
+            className="flex flex-col gap-field rounded-md border border-border bg-card p-card sm:flex-row sm:items-center sm:justify-between"
           >
             <span className="flex min-w-0 flex-col">
               <span className="font-medium">
@@ -66,7 +66,7 @@ export default async function EventTypesPage() {
                 {et.requiresConfirmation ? ` · ${m.needsConfirmation}` : ''}
               </span>
             </span>
-            <div className="flex shrink-0 items-center gap-inline">
+            <div className="flex flex-wrap items-center gap-inline sm:shrink-0">
               <EventRowActions
                 id={et.id}
                 hidden={et.hidden}
@@ -133,7 +133,7 @@ export default async function EventTypesPage() {
                   {teamEventTypes.map((et) => (
                     <li
                       key={et.id}
-                      className="flex items-center justify-between gap-field rounded-md border border-border bg-card p-card"
+                      className="flex flex-col gap-field rounded-md border border-border bg-card p-card sm:flex-row sm:items-center sm:justify-between"
                     >
                       <span className="flex min-w-0 flex-col">
                         <span className="font-medium">
@@ -145,7 +145,7 @@ export default async function EventTypesPage() {
                           {et.requiresConfirmation ? ` · ${m.needsConfirmation}` : ''}
                         </span>
                       </span>
-                      <div className="flex shrink-0 items-center gap-inline">
+                      <div className="flex flex-wrap items-center gap-inline sm:shrink-0">
                         <EventRowActions
                           id={et.id}
                           hidden={et.hidden}

@@ -6,7 +6,7 @@ import { migrate } from './migrate';
 import { seed } from './seed';
 import { createBooking, getAvailability } from './repository';
 import { cancelBooking, createTeamBooking, getTeamAvailability, reserveSlot } from './parity';
-import { createEventType, createTeam } from './crud';
+import { createEventType, createTeam, deleteEventType } from './crud';
 import {
   consumeOneOffLink,
   getOneOffLinkByToken,
@@ -570,5 +570,15 @@ describe('one-off links (SQLite in-memory)', () => {
     const [listed] = await listOneOffLinks(db, accountId, eventTypeId);
     expect(listed?.state).toBe('consumed');
     expect(listed?.consumedBookingUid).toBe(booked.booking.uid);
+  });
+
+  it('deleting the event deletes its links, and only its links', async () => {
+    const gone = await makePersonalEvent('gone');
+    const kept = await makePersonalEvent('kept');
+    const a = await mintOneOffLink(db, { accountId, eventTypeId: gone });
+    const b = await mintOneOffLink(db, { accountId, eventTypeId: kept });
+    expect(await deleteEventType(db, accountId, gone)).toBe(true);
+    expect(await getOneOffLinkByToken(db, a!.token)).toBeUndefined();
+    expect(await getOneOffLinkByToken(db, b!.token)).toBeDefined();
   });
 });

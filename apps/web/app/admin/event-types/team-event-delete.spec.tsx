@@ -28,14 +28,8 @@ vi.mock('next/link', () => ({
     <a {...rest}>{children}</a>
   ),
 }));
-vi.mock('./event-row-actions', () => ({ EventRowActions: () => null }));
 vi.mock('@/app/admin/event-types/event-row-actions', () => ({ EventRowActions: () => null }));
 vi.mock('../teams/team-members-panel', () => ({ TeamMembersPanel: () => null }));
-vi.mock('./delete-button', () => ({
-  DeleteButton: ({ id, messages }: { id: string; messages: { delete: string } }) => (
-    <button data-testid="delete" data-id={id}>{messages.delete}</button>
-  ),
-}));
 vi.mock('@/app/admin/event-types/delete-button', () => ({
   DeleteButton: ({ id, messages }: { id: string; messages: { delete: string } }) => (
     <button data-testid="delete" data-id={id}>{messages.delete}</button>

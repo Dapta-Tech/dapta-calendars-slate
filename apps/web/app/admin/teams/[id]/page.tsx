@@ -90,7 +90,7 @@ export default async function TeamDetail({ params }: { params: Promise<{ id: str
                 /{et.slug} · {et.lengthMinutes} min · {schedulingMethodLabel(msgs, et.schedulingType)}
               </span>
             </Link>
-            <span className="flex shrink-0 items-center gap-inline">
+            <span className="flex flex-wrap items-center gap-inline sm:shrink-0">
               <EventRowActions
                 id={et.id}
                 hidden={et.hidden}

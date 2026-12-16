@@ -606,6 +606,9 @@ export async function deleteEventType(db: Db, accountId: string, id: string): Pr
     ...deleteEventCustomHoursSql(id),
     sql`DELETE FROM event_type_host WHERE event_type_id = ${id}`,
     sql`DELETE FROM event_type_conflict_calendar WHERE event_type_id = ${id}`,
+    // Its one-off links go too: their tokens are stored in clear, and a grant
+    // over an event that no longer exists must not linger.
+    sql`DELETE FROM one_off_link WHERE account_id = ${accountId} AND event_type_id = ${id}`,
     sql`DELETE FROM event_type WHERE account_id = ${accountId} AND id = ${id}`,
   ]);
   return true;

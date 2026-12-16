@@ -25,7 +25,7 @@ export function DeleteButton({ id, messages }: { id: string; messages: DeleteBut
 
   if (confirming) {
     return (
-      <span className="flex items-center gap-tight text-sm">
+      <span className="flex flex-wrap items-center gap-tight text-sm">
         <button
           type="button"
           disabled={pending}
@@ -34,7 +34,8 @@ export function DeleteButton({ id, messages }: { id: string; messages: DeleteBut
               const r = await deleteEventTypeAction(id);
               setConfirming(false);
               if (r.ok) success(messages.deleted);
-              else error(r.message ?? messages.failed);
+              // Always the translated copy: the API's message is English-only.
+              else error(messages.failed);
             })
           }
           className="rounded-md border border-destructive px-inline py-tight text-destructive disabled:opacity-60"
