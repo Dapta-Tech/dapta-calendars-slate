@@ -203,12 +203,14 @@ export class DaptiToolsController {
     iamUserEmail: string | undefined,
   ): Promise<{ account: LoginAccount; principalOf: (token: ExternalLogin) => NonNullable<McpCall['principal']>; staff: boolean }> {
     const workspaceId = UUID_SHAPED.test(iamWorkspaceId) ? iamWorkspaceId.toLowerCase() : iamWorkspaceId;
+    // Ids are stored lowercase: an upper-case copy of a UUID-shaped `sub` names the same person.
+    const userId = UUID_SHAPED.test(iamUserId) ? iamUserId.toLowerCase() : iamUserId;
     if (!upstreamWorkspaceIdOf(workspaceId)) throw notFound();
     const row = await this.db.get<{ id: string; name: string }>(sql`SELECT id, name FROM account WHERE external_id = ${workspaceId} LIMIT 1`);
     if (!row) throw notFound();
 
     const own = await this.db.get<{ id: string; role: string; status: string }>(
-      sql`SELECT id, role, status FROM member WHERE account_id = ${row.id} AND external_id = ${iamUserId} ORDER BY created_at ASC, id ASC LIMIT 1`,
+      sql`SELECT id, role, status FROM member WHERE account_id = ${row.id} AND external_id = ${userId} ORDER BY created_at ASC, id ASC LIMIT 1`,
     );
     if (own && own.status !== 'active') throw notAMember();
     if (own && isAdmin(own.role as never)) {

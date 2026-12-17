@@ -227,6 +227,15 @@ describe('a call acts as the person, through the MCP endpoint\'s own path', () =
     expect(text).not.toContain('12345');
   });
 
+  it('matches an upper-case copy of a UUID-shaped user id to the same member', async () => {
+    const sub = randomUUID();
+    await addMember('admin', sub);
+    h.audit.length = 0;
+    const res = await call('list_event_types', { scope: scopeOf(sub.toUpperCase()) });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(h.audit.at(-1)!)).not.toHaveProperty('via');
+  });
+
   it('acts as the owner too, with the owner\'s own member', async () => {
     const res = await call('whoami', { scope: scopeOf(ownerSub) });
     expect(res.status).toBe(200);
