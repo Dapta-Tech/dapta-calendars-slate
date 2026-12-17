@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from '@slate/db';
-import { claimApiIdempotency, completeApiIdempotency, hashApiValue, parseJsonColumn, sql } from '@slate/db';
+import { claimApiIdempotency, completeApiIdempotency, hashApiValue, HOST_SCOPE, holdCompetesSql, type OverlapScope, parseJsonColumn, sql } from '@slate/db';
 import { type McpCall, callerId } from './support';
 
 /**
@@ -114,11 +114,13 @@ export async function heldByAnother(
   startMs: number,
   endMs: number,
   exceptReservationUid?: string,
+  /** The overlap scope of the event being booked: a hold counts in its lane or for the same event. */
+  scope: OverlapScope = HOST_SCOPE,
 ): Promise<boolean> {
   const except = exceptReservationUid ? sql` AND uid <> ${exceptReservationUid}` : sql``;
   const row = await db.get<{ hit: number }>(
     sql`SELECT 1 AS hit FROM slot_reservation
-        WHERE member_id = ${memberId} AND release_at_ms > ${Date.now()}
+        WHERE member_id = ${memberId} AND release_at_ms > ${Date.now()} AND ${holdCompetesSql(scope)}
           AND slot_start_ms < ${endMs} AND slot_end_ms > ${startMs}${except}
         LIMIT 1`,
   );

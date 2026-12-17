@@ -649,6 +649,9 @@ export interface BookingMessages {
       emptyList: string;
       hidden: string;
       needsConfirmation: string;
+      /** Toasts after deleting an event from a list row (personal or team). */
+      eventDeleted: string;
+      eventDeleteFailed: string;
       minSuffix: string;
       fTitle: string;
       fSlug: string;
@@ -701,6 +704,14 @@ export interface BookingMessages {
        * nobody verifies, so it prevents accidents (CONTEXT.md).
        */
       duplicateGuard: {
+        label: string;
+        hint: string;
+      };
+      /**
+       * Concurrent bookings (personal events): the host-facing switch that lets
+       * this event be booked at the same time as the host's other events.
+       */
+      concurrentBookings: {
         label: string;
         hint: string;
       };
@@ -2580,6 +2591,8 @@ export const en: BookingMessages = {
       emptyList: 'No events yet — create one below.',
       hidden: 'hidden',
       needsConfirmation: 'needs confirmation',
+      eventDeleted: 'Event deleted.',
+      eventDeleteFailed: 'Could not delete the event.',
       minSuffix: 'min',
       fTitle: 'Title',
       fSlug: 'Slug',
@@ -2624,6 +2637,11 @@ export const en: BookingMessages = {
       duplicateGuard: {
         label: 'One booking per person',
         hint: 'Counts upcoming bookings only — cancelling frees the slot, and past bookings never count. You and your API keys are never affected. Anyone who guesses an invitee’s address is told a booking exists for it, though never when it is.',
+      },
+      // Concurrent bookings — the host-facing switch (personal events only).
+      concurrentBookings: {
+        label: 'Allow bookings at the same time as my other events',
+        hint: 'Bookings of this event don’t block your other events, and theirs don’t block this one. Two guests still can’t book the same time on this event. Busy time on a connected calendar still blocks. This setting doesn’t check that you can attend both: for that, give each location its own team.',
       },
       // Redirect after booking. Says where the invitee goes, and what never redirects.
       successRedirect: {
@@ -4517,6 +4535,8 @@ export const es: BookingMessages = {
       emptyList: 'Aún no hay eventos — crea uno abajo.',
       hidden: 'oculto',
       needsConfirmation: 'requiere confirmación',
+      eventDeleted: 'Evento eliminado.',
+      eventDeleteFailed: 'No se pudo eliminar el evento.',
       minSuffix: 'min',
       fTitle: 'Título',
       fSlug: 'Identificador',
@@ -4561,6 +4581,11 @@ export const es: BookingMessages = {
       duplicateGuard: {
         label: 'Una reserva por persona',
         hint: 'Solo cuenta las reservas próximas — cancelar libera el espacio y las reservas pasadas nunca cuentan. Ni tú ni tus claves de API se ven afectados. A quien adivine el correo de un invitado se le dirá que existe una reserva, aunque nunca cuándo es.',
+      },
+      // Reservas simultáneas — el interruptor del anfitrión (solo eventos personales).
+      concurrentBookings: {
+        label: 'Permitir reservas a la misma hora que mis otros eventos',
+        hint: 'Las reservas de este evento no bloquean tus otros eventos, y las de ellos no bloquean este. Dos invitados siguen sin poder reservar la misma hora en este evento. El tiempo ocupado de un calendario conectado sigue bloqueando. Esta opción no revisa que puedas atender las dos citas: para eso, dale a cada sede su propio equipo.',
       },
       // Redirigir después de reservar. Dice adónde va el invitado y qué nunca redirige.
       successRedirect: {

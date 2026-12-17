@@ -210,6 +210,14 @@ export const eventType = sqliteTable('event_type', {
    * security control: email is verified nowhere, so it prevents accidents.
    */
   preventDuplicateBookings: integer('prevent_duplicate_bookings').notNull().default(0),
+  /**
+   * 1 = bookings of THIS event do not block the host's other events, and theirs
+   * do not block this one (they keep to their own "overlap lane", see
+   * `overlap-lane.ts`). Off (0) by default and off on every already-saved
+   * event. Personal events only: a team event's value is stored but ignored.
+   * See migration 0041.
+   */
+  allowConcurrentBookings: integer('allow_concurrent_bookings').notNull().default(0),
   seatsPerTimeSlot: integer('seats_per_time_slot'),
   /** Per-event calendar write destination override; NULL = fall back to the
    *  host's member-level `is_destination` calendar (calendar-refs.ts). */
@@ -300,6 +308,14 @@ export const booking = sqliteTable('booking', {
   reschedulingReason: text('rescheduling_reason'),
   rescheduledByEmail: text('rescheduled_by_email'),
   recurringEventId: text('recurring_event_id'),
+  /**
+   * Which bookings of the host this one competes with for time: `'host'` for
+   * every normal booking, host event and series date; the event type's id for
+   * a booking of an event with `allow_concurrent_bookings` on. Two bookings of
+   * one host may overlap only in different lanes (`booking_no_overlap` on
+   * Postgres, the same check in the app on both). See `overlap-lane.ts`.
+   */
+  overlapLane: text('overlap_lane').notNull().default('host'),
   /** Namespaced by account before it is stored (#104) — this `unique` is
    *  GLOBAL, so a raw caller-supplied key would be claimable across
    *  tenants. Go through `scopedIdempotencyKey` on every read and write. */
@@ -371,6 +387,8 @@ export const slotReservation = sqliteTable('slot_reservation', {
   uid: text('uid').notNull(),
   releaseAtMs: integer('release_at_ms').notNull(),
   isSeat: integer('is_seat').notNull().default(0),
+  /** The overlap lane of the event this holds a time for (see `booking.overlap_lane`). */
+  overlapLane: text('overlap_lane').notNull().default('host'),
   createdAt: integer('created_at').notNull(),
 });
 

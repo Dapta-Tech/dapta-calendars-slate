@@ -76,6 +76,7 @@ const event = (over: Partial<EventType> = {}): EventType => ({
   schedulingType: null,
   requiresConfirmation: false,
   preventDuplicateBookings: false,
+  allowConcurrentBookings: false,
   seatsPerTimeSlot: null,
   bookingFields: [],
   reminders: [],

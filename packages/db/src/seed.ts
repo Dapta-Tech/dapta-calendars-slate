@@ -34,6 +34,7 @@ export async function seed(db: Db): Promise<SeedResult> {
       sql`DELETE FROM booking_attendee WHERE booking_id IN (SELECT id FROM booking WHERE account_id = ${accountId})`,
     );
     await db.run(sql`DELETE FROM booking WHERE account_id = ${accountId}`);
+    await db.run(sql`DELETE FROM one_off_link WHERE account_id = ${accountId}`);
     await db.run(sql`DELETE FROM event_type WHERE account_id = ${accountId}`);
     await db.run(
       sql`DELETE FROM availability WHERE schedule_id IN (SELECT id FROM schedule WHERE account_id = ${accountId})`,

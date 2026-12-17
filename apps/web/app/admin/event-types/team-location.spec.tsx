@@ -65,6 +65,7 @@ const event = (over: Partial<EventType> = {}): EventType => ({
   schedulingType: 'round_robin',
   requiresConfirmation: false,
   preventDuplicateBookings: false,
+  allowConcurrentBookings: false,
   seatsPerTimeSlot: null,
   bookingFields: [],
   reminders: [],

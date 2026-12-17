@@ -44,6 +44,8 @@ export interface EventTypePayload {
   /** Duplicate-booking guard (#69): one upcoming booking per email on this
    *  event. Travels on CREATE and EDIT, personal and team events alike. */
   preventDuplicateBookings: boolean;
+  /** Personal events only; omitted for a team event. */
+  allowConcurrentBookings?: boolean;
   hidden: boolean;
   /** Omitted when `customHours` is sent: the API takes one source or the other. */
   scheduleId?: string | null;
@@ -145,6 +147,9 @@ export async function deleteEventTypeAction(id: string): Promise<ActionResult> {
   try {
     await adminApi.deleteEventType(id);
     revalidatePath('/admin/event-types');
+    // A team event also lists on its team page, and the team's own Delete
+    // depends on it being gone.
+    revalidatePath('/admin/teams', 'layout');
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e); // let a 401→/login redirect through

@@ -24,6 +24,12 @@ export default async function EventTypesPage() {
   const msgs = getMessages(await getLocale());
   const admin = msgs.admin;
   const m = admin.eventTypes;
+  const deleteMessages = {
+    delete: admin.common.delete,
+    cancel: admin.common.cancel,
+    deleted: m.eventDeleted,
+    failed: m.eventDeleteFailed,
+  };
 
   return (
     <div className="mx-auto max-w-[1520px] px-gutter py-section sm:px-gutter-wide sm:py-gutter-y">
@@ -48,7 +54,7 @@ export default async function EventTypesPage() {
         {eventTypes.map((et) => (
           <li
             key={et.id}
-            className="flex items-center justify-between gap-field rounded-md border border-border bg-card p-card"
+            className="flex flex-col gap-field rounded-md border border-border bg-card p-card sm:flex-row sm:items-center sm:justify-between"
           >
             <span className="flex min-w-0 flex-col">
               <span className="font-medium">
@@ -60,7 +66,7 @@ export default async function EventTypesPage() {
                 {et.requiresConfirmation ? ` · ${m.needsConfirmation}` : ''}
               </span>
             </span>
-            <div className="flex shrink-0 items-center gap-inline">
+            <div className="flex flex-wrap items-center gap-inline sm:shrink-0">
               <EventRowActions
                 id={et.id}
                 hidden={et.hidden}
@@ -75,7 +81,7 @@ export default async function EventTypesPage() {
               >
                 {admin.common.edit}
               </Link>
-              <DeleteButton id={et.id} />
+              <DeleteButton id={et.id} messages={deleteMessages} />
             </div>
           </li>
         ))}
@@ -127,7 +133,7 @@ export default async function EventTypesPage() {
                   {teamEventTypes.map((et) => (
                     <li
                       key={et.id}
-                      className="flex items-center justify-between gap-field rounded-md border border-border bg-card p-card"
+                      className="flex flex-col gap-field rounded-md border border-border bg-card p-card sm:flex-row sm:items-center sm:justify-between"
                     >
                       <span className="flex min-w-0 flex-col">
                         <span className="font-medium">
@@ -139,7 +145,7 @@ export default async function EventTypesPage() {
                           {et.requiresConfirmation ? ` · ${m.needsConfirmation}` : ''}
                         </span>
                       </span>
-                      <div className="flex shrink-0 items-center gap-inline">
+                      <div className="flex flex-wrap items-center gap-inline sm:shrink-0">
                         <EventRowActions
                           id={et.id}
                           hidden={et.hidden}
@@ -156,6 +162,8 @@ export default async function EventTypesPage() {
                         >
                           {admin.common.edit}
                         </Link>
+                        {/* Same rule as the API: owners and admins delete team events. */}
+                        {isAdminRole(me.role) ? <DeleteButton id={et.id} messages={deleteMessages} /> : null}
                       </div>
                     </li>
                   ))}
