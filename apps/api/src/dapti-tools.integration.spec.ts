@@ -17,7 +17,7 @@ vi.setConfig({ testTimeout: 20_000, hookTimeout: 60_000 });
 const KEY = 'dapti-spec-service-key-0123456789abcdef';
 const WORKSPACE = '3b2c1f4e-9a7d-4c1e-8f20-5d6e7a8b9c01';
 const OTHER_WORKSPACE = '77aa11bb-22cc-4dd3-8ee4-ff5566778899';
-const STAFF_EMAIL = 'ana@daptatech.com';
+const STAFF_EMAIL = 'ana@operator.example';
 
 const TOOLS_PATH = '/internal/dapti/tools';
 const authed = { [DAPTI_SERVICE_TOKEN_HEADER]: KEY };
@@ -55,7 +55,7 @@ const scopeOf = (sub: string, email?: string, workspace = WORKSPACE) => ({
 
 beforeAll(async () => {
   off = await bootHarness({});
-  h = await bootHarness({ DAPTI_SERVICE_KEY: KEY, OPERATOR_EMAIL_DOMAIN: '@daptatech.com' });
+  h = await bootHarness({ DAPTI_SERVICE_KEY: KEY, OPERATOR_EMAIL_DOMAIN: '@operator.example' });
   staffLines = [];
   h.app.get(DaptiToolsController).staffLogSink = (line) => staffLines.push(line);
   await h.db.run(sql`UPDATE account SET external_id = ${WORKSPACE} WHERE id = ${h.accountId}`);
@@ -145,7 +145,7 @@ describe('the call route: envelope and who the person is', () => {
   it('never trusts a staff flag, args or a lookalike email: all refused', async () => {
     const flagged = await call('whoami', { scope: { ...scopeOf(strangerSub), staff: true, is_staff: true, is_dapta_team: true }, args: { staff: true } });
     expect(flagged.status).toBe(403);
-    for (const email of ['x@evildaptatech.com', 'x@sub.daptatech.com', 'evil@x.com@daptatech.com', 'ana@daptatech.com.evil.test', 'ana@dapta.ai']) {
+    for (const email of ['x@evil-operator.com', 'x@sub.operator.example', 'evil@x.com@operator.example', 'ana@operator.example.evil.test', 'ana@other.example']) {
       expect((await call('whoami', { scope: scopeOf(strangerSub, email) })).status, email).toBe(403);
     }
     // Unknown scope keys are dropped, not an error.
@@ -247,6 +247,43 @@ describe('a call acts as the person, through the MCP endpoint\'s own path', () =
   });
 });
 
+describe('public links are pinned to the account', () => {
+  const OWN = 'https://calendar.example.test/acme/alex-rivera/intro-call';
+  const OTHER = 'https://calendar.example.test/globex/bo/chat';
+  const attendee = { name: 'Pat', email: 'pat@example.test', time_zone: 'UTC' };
+  const count = async (table: string) => Number((await h.db.get<{ n: number | string }>(sql`SELECT COUNT(*) AS n FROM ${sql.raw(table)}`))!.n);
+
+  it('refuses a link of another account on every tool that resolves one, with no write', async () => {
+    const bookings = await count('booking');
+    const start = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    const attempts: [string, Record<string, unknown>][] = [
+      ['find_available_slots', { booking_page_url: OTHER, time_zone: 'UTC' }],
+      ['hold_slot', { booking_page_url: OTHER, start, time_zone: 'UTC', idempotency_key: idem('pin-hold-000001') }],
+      ['book_meeting', { booking_page_url: OTHER, start, attendee, idempotency_key: idem('pin-book-000001') }],
+      ['find_team_slots', { account_code: 'globex', team_slug: 'any', time_zone: 'UTC' }],
+      ['book_team_meeting', { account_code: 'globex', team_slug: 'any', event_slug: 'any', start, attendee, idempotency_key: idem('pin-team-000001') }],
+    ];
+    for (const [name, args] of attempts) {
+      const res = await call(name, { scope: scopeOf(adminSub), args });
+      expect(res.status, name).toBe(200);
+      expect(errorText(await res.json()), name).toContain('WORKSPACE_MISMATCH');
+    }
+    expect(await count('booking')).toBe(bookings);
+  });
+
+  it('works for a link of the pinned account, and the same link is untouched over /mcp', async () => {
+    const res = await call('find_available_slots', { scope: scopeOf(adminSub), args: { booking_page_url: OWN, time_zone: 'UTC' } });
+    expect(res.status).toBe(200);
+    const slots = structured<{ days: { slots: { start: string }[] }[] }>(await res.json()).days.flatMap((d) => d.slots);
+    expect(slots.length).toBeGreaterThan(0);
+    const held = await call('hold_slot', { scope: scopeOf(adminSub), args: { booking_page_url: OWN, start: slots[2]!.start, time_zone: 'UTC', idempotency_key: idem('pin-hold-000002') } });
+    expect(structured<{ hold: { hold_id: string } }>(await held.json()).hold.hold_id).toMatch(/^hold_/);
+    // Anonymous /mcp is not pinned: another account's public link still works there.
+    const anon = await h.connect();
+    expect(structured(await anon.callTool({ name: 'find_available_slots', arguments: { booking_page_url: OTHER, time_zone: 'UTC' } }))).toBeDefined();
+  });
+});
+
 describe('staff', () => {
   it('lets staff with no membership of their own act as the account\'s owner, under a staff identity, without writing a row', async () => {
     const before = (await h.db.get<{ n: number }>(sql`SELECT count(*) AS n FROM member WHERE account_id = ${h.accountId}`))!.n;
@@ -283,6 +320,20 @@ describe('staff', () => {
     const id = randomUUID();
     await h.db.run(sql`INSERT INTO account (id, code, name, external_id, onboarding_completed_at, created_at) VALUES (${id}, 'localonly', 'Local only', 'local:xyz', ${Date.now()}, ${Date.now()})`);
     expect((await call('whoami', { scope: scopeOf(staffSub, STAFF_EMAIL, 'local:xyz') })).status).toBe(404);
+  });
+
+  it('refuses staff who hold a pending invitation or an unbound disabled row in the account, found by email', async () => {
+    for (const status of ['invited', 'disabled']) {
+      const email = `${status}-staff@operator.example`;
+      await h.db.run(
+        sql`INSERT INTO member (id, account_id, handle, display_name, email, role, status, created_at)
+            VALUES (${randomUUID()}, ${h.accountId}, ${`i-${randomUUID().slice(0, 8)}`}, 'Invited', ${email}, 'member', ${status}, ${Date.now()})`,
+      );
+      const res = await call('whoami', { scope: scopeOf(`iam-new-${status}`, email.replace(status, status.toUpperCase())) });
+      expect(res.status, status).toBe(403);
+    }
+    // Staff with no row at all still enter.
+    expect((await call('whoami', { scope: scopeOf('iam-fresh-staff', 'fresh@operator.example') })).status).toBe(200);
   });
 
   it('a person who is staff and an active admin acts as that member, not as staff', async () => {

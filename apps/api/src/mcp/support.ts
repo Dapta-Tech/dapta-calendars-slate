@@ -78,6 +78,8 @@ export interface McpCall {
    * account's owner under a staff identity of its own. Audit and analytics only.
    */
   staff?: boolean;
+  /** The account a door pins every call to (the internal Dapti door). Public links naming another account are refused. */
+  pinnedAccountId?: string;
 }
 
 /** `dcl_<8hex>`, `login:<8 chars>` or `anonymous`: the only identity that reaches a log line. */

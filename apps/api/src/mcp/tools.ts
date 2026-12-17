@@ -419,7 +419,8 @@ function teamPageFrom(input: { booking_page_url?: string; account_code?: string;
  * event; with several, the error lists them so the agent can pick without
  * another round trip.
  */
-async function resolveTeamPage(deps: McpToolDeps, ref: TeamRef) {
+async function resolveTeamPage(deps: McpToolDeps, ref: TeamRef, call?: McpCall) {
+  await refuseOtherWorkspace(deps, ref.accountCode, call);
   let slug = ref.slug;
   if (!slug) {
     const profile = await deps.bookings.teamProfile(ref.accountCode, ref.teamSlug).catch(() => null);
@@ -439,7 +440,7 @@ async function resolveTeamPage(deps: McpToolDeps, ref: TeamRef) {
     slug = events[0]!.slug;
   }
   const page: PageRef = { accountCode: ref.accountCode, kind: 'team', owner: ref.teamSlug, slug };
-  return { page, ...(await resolvePage(deps, page)) };
+  return { page, ...(await resolvePage(deps, page, call)) };
 }
 
 const notTeam = (): ToolFailure =>
@@ -514,7 +515,26 @@ async function refuseIfHeld(deps: McpToolDeps, resolved: Resolved, startUtc: str
     );
 }
 
-async function resolvePage(deps: McpToolDeps, page: PageRef) {
+/**
+ * A call through the internal Dapti door acts in one pinned account (docs/adr/0013).
+ * A public link names its account itself, so a link of another account is
+ * refused before anything is read or written; the audit line would otherwise
+ * attribute the call to the pinned account. Other doors pin nothing.
+ */
+async function refuseOtherWorkspace(deps: McpToolDeps, accountCode: string, call: McpCall | undefined): Promise<void> {
+  const pinned = call?.pinnedAccountId;
+  if (!pinned) return;
+  const account = await getAccountByCode(deps.db, accountCode);
+  if (account && account.id !== pinned)
+    throw new ToolFailure(
+      'WORKSPACE_MISMATCH',
+      'That booking link belongs to another workspace than the one this conversation is in.',
+      'Use a booking link of this workspace, or an event_type_id from list_event_types.',
+    );
+}
+
+async function resolvePage(deps: McpToolDeps, page: PageRef, call?: McpCall) {
+  await refuseOtherWorkspace(deps, page.accountCode, call);
   const account = await getAccountByCode(deps.db, page.accountCode);
   if (!account) throw notFound('Booking page');
   const selector =
@@ -863,7 +883,7 @@ const findSlots: ToolDef = {
       const principal = requireScope(call, 'availability:read');
       return slotWindow(deps, principal.accountId, { eventTypeId: args.event_type_id }, principal.eventTypeIds, args);
     }
-    const { accountId, selector } = await resolvePage(deps, pageFrom(args));
+    const { accountId, selector } = await resolvePage(deps, pageFrom(args), call);
     return slotWindow(deps, accountId, selector, null, args);
   },
 };
@@ -906,7 +926,7 @@ const findTeamSlots: ToolDef = {
       const principal = requireScope(call, 'availability:read');
       out = await slotWindow(deps, principal.accountId, { eventTypeId: args.event_type_id }, principal.eventTypeIds, args, 'team');
     } else {
-      const { accountId, selector } = await resolveTeamPage(deps, teamPageFrom(args));
+      const { accountId, selector } = await resolveTeamPage(deps, teamPageFrom(args), call);
       out = await slotWindow(deps, accountId, selector, null, args, 'team');
     }
     const team = await teamFacts(deps, out.resolved);
@@ -975,7 +995,7 @@ const bookMeeting: ToolDef = {
   }),
   async run(args: z.infer<typeof bookMeetingInput>, call, deps) {
     const page = pageFrom(args);
-    const { accountId, resolved } = await resolvePage(deps, page);
+    const { accountId, resolved } = await resolvePage(deps, page, call);
     const startUtc = instantFrom(args.start, args.attendee.time_zone).toISOString();
     const language = args.language ?? 'en';
     const tz = args.attendee.time_zone;
@@ -1270,7 +1290,7 @@ const holdSlot: ToolDef = {
       });
       if (p.eventTypeIds && !p.eventTypeIds.includes(resolved.eventType.id)) throw notFound('Event type');
     } else {
-      ({ accountId, resolved } = await resolvePage(deps, pageFrom(args)));
+      ({ accountId, resolved } = await resolvePage(deps, pageFrom(args), call));
     }
     const member = resolved.member;
     if (resolved.kind !== 'personal' || !member?.handle)
@@ -1448,7 +1468,7 @@ const bookTeamMeeting: ToolDef = {
         event_type_title: sum.event_type_title ?? untrusted(resolved.eventType.title, 200),
       };
     } else {
-      const { page, ...target } = await resolveTeamPage(deps, teamPageFrom(args));
+      const { page, ...target } = await resolveTeamPage(deps, teamPageFrom(args), call);
       ({ accountId, resolved } = target);
       // A public team page is book_meeting's own path (it books team pages
       // too), so this is the same action under the same idempotency record.

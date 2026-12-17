@@ -168,6 +168,7 @@ export class DaptiToolsController {
       login: { token, accounts: [account] },
       client: { name: 'dapti' },
       channel: 'dapti',
+      pinnedAccountId: account.accountId,
       ...(staff ? { staff: true } : {}),
     };
     if (staff) this.logStaffEntry(requestId, account.accountId, scope.iam_user_id, def.name);
@@ -217,6 +218,12 @@ export class DaptiToolsController {
 
     // No owner or admin membership of their own: staff enter, anyone else is refused.
     if (!isStaffEmail(iamUserEmail, this.env.OPERATOR_EMAIL_DOMAIN)) throw notAMember();
+    // A dashboard invitation (or a disabled row never bound to the identity) has no `external_id`, so the id lookup
+    // above misses it. The verified email finds it: a membership of their own that is not active is never replaced.
+    const unbound = await this.db.get<{ id: string }>(
+      sql`SELECT id FROM member WHERE account_id = ${row.id} AND status <> 'active' AND lower(email) = ${iamUserEmail!.trim().toLowerCase()} LIMIT 1`,
+    );
+    if (unbound) throw notAMember();
     const owner = await this.db.get<{ id: string }>(
       sql`SELECT id FROM member WHERE account_id = ${row.id} AND role = 'owner' AND status = 'active' ORDER BY created_at ASC, id ASC LIMIT 1`,
     );

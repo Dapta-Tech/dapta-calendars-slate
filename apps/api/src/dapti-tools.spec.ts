@@ -38,31 +38,31 @@ describe('resolveDaptiToolGateway', () => {
 
 describe('isStaffEmail', () => {
   it('matches the operator domain exactly, with or without the leading @', () => {
-    for (const domain of ['@daptatech.com', 'daptatech.com', ' @DaptaTech.com ']) {
-      expect(isStaffEmail('ana@daptatech.com', domain)).toBe(true);
-      expect(isStaffEmail('Ana@DAPTATECH.com', domain)).toBe(true);
+    for (const domain of ['@operator.example', 'operator.example', ' @Operator.Example ']) {
+      expect(isStaffEmail('ana@operator.example', domain)).toBe(true);
+      expect(isStaffEmail('Ana@OPERATOR.example', domain)).toBe(true);
     }
   });
 
   it('is nobody when the domain is unset or the email is missing', () => {
-    expect(isStaffEmail('ana@daptatech.com', undefined)).toBe(false);
-    expect(isStaffEmail('ana@daptatech.com', '  ')).toBe(false);
-    expect(isStaffEmail(undefined, '@daptatech.com')).toBe(false);
-    expect(isStaffEmail('', '@daptatech.com')).toBe(false);
+    expect(isStaffEmail('ana@operator.example', undefined)).toBe(false);
+    expect(isStaffEmail('ana@operator.example', '  ')).toBe(false);
+    expect(isStaffEmail(undefined, '@operator.example')).toBe(false);
+    expect(isStaffEmail('', '@operator.example')).toBe(false);
   });
 
   it('is never a suffix match, a second @ or a smuggled character', () => {
     for (const email of [
-      'x@evildaptatech.com',
-      'x@sub.daptatech.com',
-      'x@daptatech.com.evil.test',
-      'evil@x.com@daptatech.com',
-      '@daptatech.com',
-      'a b@daptatech.com',
-      'a@daptatech.com\n',
-      'a@daptatech.com ',
+      'x@evil-operator.com',
+      'x@sub.operator.example',
+      'x@operator.example.evil.test',
+      'evil@x.com@operator.example',
+      '@operator.example',
+      'a b@operator.example',
+      'a@operator.example\n',
+      'a@operator.example ',
     ])
-      expect(isStaffEmail(email, '@daptatech.com'), email).toBe(false);
+      expect(isStaffEmail(email, '@operator.example'), email).toBe(false);
   });
 });
 

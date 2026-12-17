@@ -10,8 +10,8 @@
 /**
  * One local part, one `@`, one domain, no whitespace or control character
  * anywhere, and the domain EXACTLY the configured one (never a suffix, so
- * `evil@x.daptatech.com` and `evil@notdaptatech.com` are not staff of
- * `daptatech.com`). Unset or blank configuration: nobody is staff.
+ * `evil@x.operator.example` and `evil@notoperator.example` are not staff of
+ * `operator.example`). Unset or blank configuration: nobody is staff.
  */
 export function isStaffEmail(email: string | null | undefined, operatorDomain: string | null | undefined): boolean {
   const configured = operatorDomain?.trim().toLowerCase().replace(/^@/, '');
