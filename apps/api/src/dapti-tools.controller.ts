@@ -138,7 +138,10 @@ export class DaptiToolsController {
     if (!def) throw notFound();
     const parsed = callBodySchema.safeParse(body);
     if (!parsed.success) throw badRequest();
-    const { scope, trace_id: traceId } = parsed.data;
+    const { scope: sent, trace_id: traceId } = parsed.data;
+    // One spelling of the person for the whole call (lookup, sign-in subject, hold and idempotency namespaces, staff identity, audit):
+    // ids are stored lowercase, so an upper-case copy of a UUID-shaped `sub` names the same person.
+    const scope = { ...sent, iam_user_id: UUID_SHAPED.test(sent.iam_user_id) ? sent.iam_user_id.toLowerCase() : sent.iam_user_id };
 
     const requestId = traceId && SAFE_REQUEST_ID.test(traceId) ? traceId : randomUUID();
     const { account, principalOf, staff } = await this.resolve(scope.iam_user_id, scope.iam_workspace_id, scope.iam_user_email);
@@ -203,8 +206,7 @@ export class DaptiToolsController {
     iamUserEmail: string | undefined,
   ): Promise<{ account: LoginAccount; principalOf: (token: ExternalLogin) => NonNullable<McpCall['principal']>; staff: boolean }> {
     const workspaceId = UUID_SHAPED.test(iamWorkspaceId) ? iamWorkspaceId.toLowerCase() : iamWorkspaceId;
-    // Ids are stored lowercase: an upper-case copy of a UUID-shaped `sub` names the same person.
-    const userId = UUID_SHAPED.test(iamUserId) ? iamUserId.toLowerCase() : iamUserId;
+    const userId = iamUserId;
     if (!upstreamWorkspaceIdOf(workspaceId)) throw notFound();
     const row = await this.db.get<{ id: string; name: string }>(sql`SELECT id, name FROM account WHERE external_id = ${workspaceId} LIMIT 1`);
     if (!row) throw notFound();

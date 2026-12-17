@@ -236,6 +236,19 @@ describe('a call acts as the person, through the MCP endpoint\'s own path', () =
     expect(JSON.parse(h.audit.at(-1)!)).not.toHaveProperty('via');
   });
 
+  it('keeps one hold and idempotency namespace whatever the casing of the user id', async () => {
+    const sub = randomUUID();
+    await addMember('admin', sub);
+    const uid = await h.newBooking();
+    const args = { booking_uid: uid, idempotency_key: idem('door-case-000001') };
+    const first = await (await call('cancel_booking', { scope: scopeOf(sub), args })).json();
+    h.audit.length = 0;
+    const again = await (await call('cancel_booking', { scope: scopeOf(sub.toUpperCase()), args })).json();
+    // The retry under another spelling is the SAME action replayed, not a second one: same result, and no second cancellation.
+    expect(structured<{ booking: { status: string } }>(again)).toEqual(structured<{ booking: { status: string } }>(first));
+    expect(await h.db.get(sql`SELECT 1 AS n FROM booking WHERE uid = ${uid} AND status = 'cancelled'`)).toBeTruthy();
+  });
+
   it('acts as the owner too, with the owner\'s own member', async () => {
     const res = await call('whoami', { scope: scopeOf(ownerSub) });
     expect(res.status).toBe(200);
