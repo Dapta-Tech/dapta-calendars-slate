@@ -420,7 +420,7 @@ function teamPageFrom(input: { booking_page_url?: string; account_code?: string;
  * another round trip.
  */
 async function resolveTeamPage(deps: McpToolDeps, ref: TeamRef, call?: McpCall) {
-  const account = await accountOfLink(deps, ref.accountCode, call);
+  const account = await accountOfLink(deps, ref.accountCode, call, 'Team page');
   let slug = ref.slug;
   if (!slug) {
     const profile = await deps.bookings.teamProfile(ref.accountCode, ref.teamSlug).catch(() => null);
@@ -525,9 +525,9 @@ type PageAccount = NonNullable<Awaited<ReturnType<typeof getAccountByCode>>>;
  * code claimed by someone else between two lookups can never change the target.
  * Other doors pin nothing.
  */
-async function accountOfLink(deps: McpToolDeps, accountCode: string, call: McpCall | undefined): Promise<PageAccount> {
+async function accountOfLink(deps: McpToolDeps, accountCode: string, call: McpCall | undefined, what = 'Booking page'): Promise<PageAccount> {
   const account = await getAccountByCode(deps.db, accountCode);
-  if (!account) throw notFound('Booking page');
+  if (!account) throw notFound(what);
   if (call?.pinnedAccountId && account.id !== call.pinnedAccountId)
     throw new ToolFailure(
       'WORKSPACE_MISMATCH',
