@@ -317,6 +317,8 @@ export class McpGateway {
       caller: callerLabel(call),
       ...(call.principal?.kind === 'oauth' ? { client: call.principal.clientId ?? null } : {}),
       ...(call.principal?.sessionId ? { sid: call.principal.sessionId } : {}),
+      ...(call.channel ? { channel: call.channel } : {}),
+      ...(call.staff ? { via: 'staff_entry' } : {}),
       accountId: call.principal?.accountId ?? null,
       tool: def.name,
       argsHash: argsHash(args),

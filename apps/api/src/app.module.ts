@@ -17,6 +17,7 @@ import {
   DB,
   EMAIL,
   ENTITLEMENTS,
+  DAPTI_TOOL_GATEWAY,
   ENV,
   ERROR_REPORTER,
   NOTIFIER,
@@ -55,6 +56,8 @@ import { CalV2Service } from './cal-v2.service';
 import { CalV2PilotService } from './cal-v2-pilot.service';
 import { McpController } from './mcp/mcp.controller';
 import { McpGateway } from './mcp/mcp.gateway';
+import { DaptiToolsController } from './dapti-tools.controller';
+import { resolveDaptiToolGateway } from './dapti-tools';
 import { CalendarRetryAfterInterceptor } from './retry-after';
 import {
   OAuthHostController,
@@ -74,6 +77,8 @@ import { ExternalOAuthService } from './oauth/external.service';
     MachineController,
     CalV2Controller,
     McpController,
+    // The in-cluster tool door for a server-to-server assistant (404 unless DAPTI_SERVICE_KEY is set).
+    DaptiToolsController,
     // OAuth for the MCP endpoint (off unless OAUTH_ENABLED). The interaction
     // routes MUST stay before the provider's catch-all mount under /oauth.
     OAuthMetadataController,
@@ -165,6 +170,12 @@ import { ExternalOAuthService } from './oauth/external.service';
     {
       provide: ENTITLEMENTS,
       useFactory: (env: ServerEnv) => resolveEntitlementsProvider(env),
+      inject: [ENV],
+    },
+    // The internal Dapti tool door's switch (docs/adr/0013). OSS default: disabled, so both routes 404.
+    {
+      provide: DAPTI_TOOL_GATEWAY,
+      useFactory: (env: ServerEnv) => resolveDaptiToolGateway(env),
       inject: [ENV],
     },
     {

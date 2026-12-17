@@ -174,8 +174,9 @@ export function toolCallEvent(tool: string, call: McpCall, failure: ToolFailure 
     client: { ...call.client },
     credentialType: principal ? (principal.kind === 'oauth' ? 'oauth' : 'api_key') : login ? 'oauth' : 'none',
     accountId: principal?.accountId ?? null,
-    memberId: principal?.memberId ?? null,
-    keyPrefix: principal && !principal.memberId ? principal.prefix : null,
+    // A staff entry acts as the account's owner, but the event is not about the owner: it goes out under the staff identity, personless.
+    memberId: call.staff ? null : (principal?.memberId ?? null),
+    keyPrefix: principal && (call.staff || !principal.memberId) ? principal.prefix : null,
     signInId: !principal && login ? signInKey(login) : null,
   };
 }

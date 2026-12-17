@@ -70,6 +70,16 @@ export interface McpCall {
   login?: { token: ExternalLogin; accounts: LoginAccount[] };
   /** The client the request came from, when it says. For usage analytics only. */
   client?: McpClientInfo;
+  /** Which door the call came through. Absent: the public `/mcp` endpoint. Logged, never trusted. */
+  channel?: 'dapti';
+  /**
+   * The call acts through a staff entry (docs/adr/0013): the person has no
+   * owner/admin membership of their own in the account, so it runs as the
+   * account's owner under a staff identity of its own. Audit and analytics only.
+   */
+  staff?: boolean;
+  /** The account a door pins every call to (the internal Dapti door). Public links naming another account are refused. */
+  pinnedAccountId?: string;
 }
 
 /** `dcl_<8hex>`, `login:<8 chars>` or `anonymous`: the only identity that reaches a log line. */
