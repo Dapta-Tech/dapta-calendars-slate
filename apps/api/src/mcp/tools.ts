@@ -420,7 +420,7 @@ function teamPageFrom(input: { booking_page_url?: string; account_code?: string;
  * another round trip.
  */
 async function resolveTeamPage(deps: McpToolDeps, ref: TeamRef, call?: McpCall) {
-  await refuseOtherWorkspace(deps, ref.accountCode, call);
+  const account = await accountOfLink(deps, ref.accountCode, call);
   let slug = ref.slug;
   if (!slug) {
     const profile = await deps.bookings.teamProfile(ref.accountCode, ref.teamSlug).catch(() => null);
@@ -440,7 +440,7 @@ async function resolveTeamPage(deps: McpToolDeps, ref: TeamRef, call?: McpCall) 
     slug = events[0]!.slug;
   }
   const page: PageRef = { accountCode: ref.accountCode, kind: 'team', owner: ref.teamSlug, slug };
-  return { page, ...(await resolvePage(deps, page, call)) };
+  return { page, ...(await resolvePage(deps, page, call, account)) };
 }
 
 const notTeam = (): ToolFailure =>
@@ -515,28 +515,30 @@ async function refuseIfHeld(deps: McpToolDeps, resolved: Resolved, startUtc: str
     );
 }
 
+type PageAccount = NonNullable<Awaited<ReturnType<typeof getAccountByCode>>>;
+
 /**
- * A call through the internal Dapti door acts in one pinned account (docs/adr/0013).
- * A public link names its account itself, so a link of another account is
- * refused before anything is read or written; the audit line would otherwise
- * attribute the call to the pinned account. Other doors pin nothing.
+ * The account a public link names, looked up ONCE. A call through the internal
+ * Dapti door acts in one pinned account (docs/adr/0013): a link of another
+ * account is refused before anything is read or written, and the account
+ * returned here is the one every later read and write of the call uses, so a
+ * code claimed by someone else between two lookups can never change the target.
+ * Other doors pin nothing.
  */
-async function refuseOtherWorkspace(deps: McpToolDeps, accountCode: string, call: McpCall | undefined): Promise<void> {
-  const pinned = call?.pinnedAccountId;
-  if (!pinned) return;
+async function accountOfLink(deps: McpToolDeps, accountCode: string, call: McpCall | undefined): Promise<PageAccount> {
   const account = await getAccountByCode(deps.db, accountCode);
-  if (account && account.id !== pinned)
+  if (!account) throw notFound('Booking page');
+  if (call?.pinnedAccountId && account.id !== call.pinnedAccountId)
     throw new ToolFailure(
       'WORKSPACE_MISMATCH',
       'That booking link belongs to another workspace than the one this conversation is in.',
       'Use a booking link of this workspace, or an event_type_id from list_event_types.',
     );
+  return account;
 }
 
-async function resolvePage(deps: McpToolDeps, page: PageRef, call?: McpCall) {
-  await refuseOtherWorkspace(deps, page.accountCode, call);
-  const account = await getAccountByCode(deps.db, page.accountCode);
-  if (!account) throw notFound('Booking page');
+async function resolvePage(deps: McpToolDeps, page: PageRef, call?: McpCall, known?: PageAccount) {
+  const account = known ?? (await accountOfLink(deps, page.accountCode, call));
   const selector =
     page.kind === 'team'
       ? { eventTypeSlug: page.slug, teamSlug: page.owner }
