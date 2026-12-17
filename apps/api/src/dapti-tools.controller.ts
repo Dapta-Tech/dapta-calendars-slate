@@ -45,7 +45,10 @@ const callBodySchema = zv3.object({
 /** Ids are stored lowercase UUIDs; an upper-case copy names the same workspace. */
 const UUID_SHAPED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A request id the audit line can carry as is (the MCP endpoint's rule for `x-request-id`). */
+/**
+ * A trace id the audit line can carry as is. Same characters as the MCP endpoint's
+ * `x-request-id` rule (request-log.ts), but 8–64 long: anything else gets a fresh UUID.
+ */
 const SAFE_REQUEST_ID = /^[A-Za-z0-9._:-]{8,64}$/;
 
 /**
