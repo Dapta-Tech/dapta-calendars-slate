@@ -73,6 +73,8 @@ const ENV_KEYS = [
   'PRODUCT_ANALYTICS_HOST',
   'PRODUCT_ANALYTICS_ERRORS',
   'PRODUCT_ANALYTICS_INTERNAL_EMAILS',
+  'DAPTI_SERVICE_KEY',
+  'OPERATOR_EMAIL_DOMAIN',
 ] as const;
 
 export type HarnessEnv = Partial<Record<(typeof ENV_KEYS)[number], string>>;

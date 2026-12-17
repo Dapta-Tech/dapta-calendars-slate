@@ -424,6 +424,14 @@ export const serverEnvSchema = z.object({
     z.string().optional(),
   ),
 
+  // --- Internal Dapti tool door (`/internal/dapti/tools`) ----------------------
+  // A shared service key that turns the in-cluster door on (docs/adr/0013).
+  // A server-to-server assistant sends it as `x-dapta-service-token`, with the
+  // workspace and the person already verified on its side. Unset (every fork),
+  // the two routes answer the 404 of a route that does not exist. Optional, at
+  // least 32 characters when set, and never exposed on a public host.
+  DAPTI_SERVICE_KEY: optionalSecret(32),
+
   // --- MCP endpoint (`POST /mcp`) -------------------------------------------
   // Every var here is optional with a safe default: unset, the endpoint serves
   // the public booking tools to anyone and the key-gated tools to API keys,
