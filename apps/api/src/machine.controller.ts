@@ -151,10 +151,17 @@ export class MachineController {
     return { kind: 'personal', handle: member.handle, slug: et.slug, etId: et.id };
   }
 
-  /** The host a team booking was assigned to, as the agent tells the invitee. */
-  private async hostOf(memberId: string): Promise<{ memberId: string; name: string | null }> {
+  /**
+   * The host a team booking was assigned to: the name the agent tells the
+   * invitee, and the email a caller matches to its own people (e.g. to hand the
+   * conversation to that person). The key is account-scoped, so this only ever
+   * names a member of the caller's own account.
+   */
+  private async hostOf(
+    memberId: string,
+  ): Promise<{ memberId: string; name: string | null; email: string | null }> {
     const member = await getMemberById(this.db, memberId);
-    return { memberId, name: member?.display_name ?? null };
+    return { memberId, name: member?.display_name ?? null, email: member?.email ?? null };
   }
 
   @Get('availability')
@@ -337,7 +344,7 @@ export class MachineController {
       startUtc: result.startUtc,
       endUtc: result.endUtc,
       attendees: [result.attendee],
-      host: { memberId: result.hostMemberId, name: result.host.name },
+      host: await this.hostOf(result.hostMemberId),
     };
   }
 

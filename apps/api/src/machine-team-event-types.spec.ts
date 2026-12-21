@@ -88,13 +88,17 @@ describe('machine routes: team event types by eventTypeId', () => {
       status: string;
       startUtc: string;
       attendees: Array<{ email: string }>;
-      host: { memberId: string; name: string | null };
+      host: { memberId: string; name: string | null; email: string | null };
     };
     expect(body.status).toBe('accepted');
     expect(body.startUtc).toBe(startUtc);
     expect(body.attendees[0]!.email).toBe('lead-one@example.test');
     expect(teamHostIds).toContain(body.host.memberId);
     expect(body.host.name).toBeTruthy();
+    const hostMember = await h.db.get<{ email: string | null }>(
+      sql`SELECT email FROM member WHERE id = ${body.host.memberId}`,
+    );
+    expect(body.host.email).toBe(hostMember?.email ?? null);
     const row = await h.db.get<{ event_type_id: string; host_member_id: string }>(
       sql`SELECT event_type_id, host_member_id FROM booking WHERE uid = ${body.uid}`,
     );
