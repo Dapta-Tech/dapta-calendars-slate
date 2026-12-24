@@ -429,8 +429,9 @@ export const serverEnvSchema = z.object({
   // A server-to-server assistant sends it as `x-dapta-service-token`, with the
   // workspace and the person already verified on its side. Unset (every fork),
   // the two routes answer the 404 of a route that does not exist. Optional, at
-  // least 32 characters when set, and never exposed on a public host.
-  DAPTI_SERVICE_KEY: optionalSecret(32),
+  // least 32 characters when set (spaces around it do not count, the door trims
+  // them), and never exposed on a public host.
+  DAPTI_SERVICE_KEY: z.preprocess((v) => (typeof v === 'string' ? v.trim() : v), optionalSecret(32)),
 
   // --- MCP endpoint (`POST /mcp`) -------------------------------------------
   // Every var here is optional with a safe default: unset, the endpoint serves
