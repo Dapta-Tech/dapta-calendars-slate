@@ -62,6 +62,9 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
       ({ db, close } = await database(dialect, 'concurrent'));
       await migrate(db);
       await seed(db);
+      // The seed books the next weekday at 10:00. Late in the day `commonSlot` lands on that
+      // same time, which a normal event rightly does not offer: start with no bookings.
+      await db.run(sql`DELETE FROM booking`);
       accountId = (await db.get<{ id: string }>(sql`SELECT id FROM account WHERE code = 'acme'`))!.id;
       memberId = (await db.get<{ id: string }>(sql`SELECT id FROM member WHERE handle = 'alex-rivera'`))!.id;
     });
