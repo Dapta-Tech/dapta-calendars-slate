@@ -9,6 +9,7 @@ import {
   Headers,
   HttpCode,
   Inject,
+  Logger,
   NotFoundException,
   Param,
   Patch,
@@ -104,6 +105,8 @@ type MachineBookingBody = {
  */
 @Controller('v1/machine')
 export class MachineController {
+  private readonly log = new Logger('MachineController');
+
   constructor(
     @Inject(BookingService) private readonly svc: BookingService,
     @Inject(AuthService) private readonly auth: AuthService,
@@ -151,10 +154,29 @@ export class MachineController {
     return { kind: 'personal', handle: member.handle, slug: et.slug, etId: et.id };
   }
 
-  /** The host a team booking was assigned to, as the agent tells the invitee. */
-  private async hostOf(memberId: string): Promise<{ memberId: string; name: string | null }> {
-    const member = await getMemberById(this.db, memberId);
-    return { memberId, name: member?.display_name ?? null };
+  /**
+   * The host a team booking was assigned to: the name the agent tells the
+   * invitee, and the email a caller matches to its own people (e.g. to hand the
+   * conversation to that person). The key is account-scoped, so this only ever
+   * names a member of the caller's own account.
+   *
+   * Never throws: the booking is already committed when this runs, so a failed
+   * lookup may cost the answer its host's details, never the answer itself (a
+   * 500 here would invite a retry, and one without a key books twice).
+   * `knownName` is the name the booking service already answered, kept when the
+   * lookup fails; a replay has none.
+   */
+  private async hostOf(
+    memberId: string,
+    knownName: string | null = null,
+  ): Promise<{ memberId: string; name: string | null; email: string | null }> {
+    try {
+      const member = await getMemberById(this.db, memberId);
+      return { memberId, name: member?.display_name ?? knownName, email: member?.email ?? null };
+    } catch (err) {
+      this.log.warn(`booking answered without its host's details, member ${memberId} not readable: ${String(err)}`);
+      return { memberId, name: knownName, email: null };
+    }
   }
 
   @Get('availability')
@@ -337,7 +359,7 @@ export class MachineController {
       startUtc: result.startUtc,
       endUtc: result.endUtc,
       attendees: [result.attendee],
-      host: { memberId: result.hostMemberId, name: result.host.name },
+      host: await this.hostOf(result.hostMemberId, result.host.name),
     };
   }
 
