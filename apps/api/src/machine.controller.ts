@@ -9,6 +9,7 @@ import {
   Headers,
   HttpCode,
   Inject,
+  Logger,
   NotFoundException,
   Param,
   Patch,
@@ -104,6 +105,8 @@ type MachineBookingBody = {
  */
 @Controller('v1/machine')
 export class MachineController {
+  private readonly log = new Logger('MachineController');
+
   constructor(
     @Inject(BookingService) private readonly svc: BookingService,
     @Inject(AuthService) private readonly auth: AuthService,
@@ -156,12 +159,23 @@ export class MachineController {
    * invitee, and the email a caller matches to its own people (e.g. to hand the
    * conversation to that person). The key is account-scoped, so this only ever
    * names a member of the caller's own account.
+   *
+   * Never throws: the booking is already committed when this runs, so a failed
+   * lookup may cost the answer its email, never the answer itself (a 500 here
+   * would invite a retry, and one without a key books twice). `knownName` is the name the caller
+   * already read with the booking, kept when the lookup cannot confirm it.
    */
   private async hostOf(
     memberId: string,
+    knownName: string | null,
   ): Promise<{ memberId: string; name: string | null; email: string | null }> {
-    const member = await getMemberById(this.db, memberId);
-    return { memberId, name: member?.display_name ?? null, email: member?.email ?? null };
+    try {
+      const member = await getMemberById(this.db, memberId);
+      return { memberId, name: member?.display_name ?? knownName, email: member?.email ?? null };
+    } catch (err) {
+      this.log.warn(`booking answered without its host's email, member ${memberId} not readable: ${String(err)}`);
+      return { memberId, name: knownName, email: null };
+    }
   }
 
   @Get('availability')
@@ -344,7 +358,7 @@ export class MachineController {
       startUtc: result.startUtc,
       endUtc: result.endUtc,
       attendees: [result.attendee],
-      host: await this.hostOf(result.hostMemberId),
+      host: await this.hostOf(result.hostMemberId, result.host.name),
     };
   }
 
@@ -364,10 +378,14 @@ export class MachineController {
       start_ms: number;
       end_ms: number;
       host_member_id: string;
+      host_name: string | null;
     }>(
-      sql`SELECT event_type_id, id, uid, status, start_ms, end_ms, host_member_id FROM booking
-          WHERE account_id = ${accountId}
-            AND idempotency_key = ${scopedIdempotencyKey(accountId, key)} LIMIT 1`,
+      sql`SELECT b.event_type_id, b.id, b.uid, b.status, b.start_ms, b.end_ms, b.host_member_id,
+                 m.display_name AS host_name
+          FROM booking b
+          LEFT JOIN member m ON m.id = b.host_member_id
+          WHERE b.account_id = ${accountId}
+            AND b.idempotency_key = ${scopedIdempotencyKey(accountId, key)} LIMIT 1`,
     );
     if (!row) return null;
     if (row.event_type_id !== eventTypeId)
@@ -382,7 +400,7 @@ export class MachineController {
       startUtc: new Date(Number(row.start_ms)).toISOString(),
       endUtc: new Date(Number(row.end_ms)).toISOString(),
       attendees: attendee ? [{ name: attendee.name, email: attendee.email, timeZone: attendee.time_zone }] : [],
-      host: await this.hostOf(row.host_member_id),
+      host: await this.hostOf(row.host_member_id, row.host_name),
     };
   }
 

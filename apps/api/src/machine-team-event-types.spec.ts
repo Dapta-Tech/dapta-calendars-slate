@@ -1,6 +1,23 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Logger } from '@nestjs/common';
 import { sql } from '@slate/db';
 import { bootHarness, type Harness } from './mcp/mcp-harness';
+
+/** While true, the controller's read of the assigned host fails like a dropped connection. */
+const memberLookup = vi.hoisted(() => ({ fails: false }));
+
+vi.mock('@slate/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@slate/db')>();
+  return {
+    ...actual,
+    getMemberById: async (...args: Parameters<typeof actual.getMemberById>) => {
+      if (memberLookup.fails) throw new Error('connection terminated');
+      return actual.getMemberById(...args);
+    },
+  };
+});
+
+type Host = { memberId: string; name: string | null; email: string | null };
 
 /**
  * The machine surface addresses a TEAM event type by `eventTypeId`, the way
@@ -28,6 +45,10 @@ describe('machine routes: team event types by eventTypeId', () => {
         sql`SELECT member_id FROM event_type_host WHERE event_type_id = ${teamEventId}`,
       )
     ).map((r) => r.member_id);
+  });
+  afterEach(() => {
+    memberLookup.fails = false;
+    vi.restoreAllMocks();
   });
   afterAll(async () => {
     await h.close();
@@ -88,7 +109,7 @@ describe('machine routes: team event types by eventTypeId', () => {
       status: string;
       startUtc: string;
       attendees: Array<{ email: string }>;
-      host: { memberId: string; name: string | null; email: string | null };
+      host: Host;
     };
     expect(body.status).toBe('accepted');
     expect(body.startUtc).toBe(startUtc);
@@ -98,7 +119,8 @@ describe('machine routes: team event types by eventTypeId', () => {
     const hostMember = await h.db.get<{ email: string | null }>(
       sql`SELECT email FROM member WHERE id = ${body.host.memberId}`,
     );
-    expect(body.host.email).toBe(hostMember?.email ?? null);
+    expect(hostMember?.email).toBeTruthy();
+    expect(body.host.email).toBe(hostMember!.email);
     const row = await h.db.get<{ event_type_id: string; host_member_id: string }>(
       sql`SELECT event_type_id, host_member_id FROM booking WHERE uid = ${body.uid}`,
     );
@@ -122,9 +144,41 @@ describe('machine routes: team event types by eventTypeId', () => {
     const key = await h.key(['availability:read', 'bookings:write']);
     const { slots } = (await (await availability(key, teamEventId)).json()) as { slots: Array<{ startUtc: string }> };
     const startUtc = slots[Math.floor(slots.length / 2)]!.startUtc;
-    const a = (await (await book(key, teamEventId, startUtc, 'retry@example.test', 'team-retry-1')).json()) as { uid: string };
-    const b = (await (await book(key, teamEventId, startUtc, 'retry@example.test', 'team-retry-1')).json()) as { uid: string };
+    const a = (await (await book(key, teamEventId, startUtc, 'retry@example.test', 'team-retry-1')).json()) as { uid: string; host: Host };
+    const b = (await (await book(key, teamEventId, startUtc, 'retry@example.test', 'team-retry-1')).json()) as { uid: string; host: Host };
     expect(b.uid).toBe(a.uid);
+    expect(a.host.email).toBeTruthy();
+    expect(b.host).toEqual(a.host);
+  });
+
+  it('a failed host lookup costs a committed booking its email, never its answer', async () => {
+    const key = await h.key(['availability:read', 'bookings:write']);
+    const { slots } = (await (await availability(key, teamEventId)).json()) as { slots: Array<{ startUtc: string }> };
+    const startUtc = slots[slots.length - 5]!.startUtc;
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    memberLookup.fails = true;
+    const first = await book(key, teamEventId, startUtc, 'lookup-down@example.test', 'team-lookup-down');
+    expect(first.status).toBe(201);
+    const a = (await first.json()) as { uid: string; status: string; startUtc: string; host: Host };
+    expect(a).toMatchObject({ status: 'accepted', startUtc });
+    expect(teamHostIds).toContain(a.host.memberId);
+    const member = (await h.db.get<{ display_name: string; email: string }>(
+      sql`SELECT display_name, email FROM member WHERE id = ${a.host.memberId}`,
+    ))!;
+    expect(a.host).toEqual({ memberId: a.host.memberId, name: member.display_name, email: null });
+
+    // The replay degrades the same way, and gets the email back with the lookup.
+    const replay = await book(key, teamEventId, startUtc, 'lookup-down@example.test', 'team-lookup-down');
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toEqual(a);
+    memberLookup.fails = false;
+    const healed = await book(key, teamEventId, startUtc, 'lookup-down@example.test', 'team-lookup-down');
+    expect(await healed.json()).toEqual({ ...a, host: { ...a.host, email: member.email } });
+
+    const lines = warn.mock.calls.map(([line]) => String(line)).filter((line) => line.includes(a.host.memberId));
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line).not.toContain(member.email);
   });
 
   it('confines an existing booking key to its original event type', async () => {
