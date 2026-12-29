@@ -218,7 +218,9 @@ export class McpGateway {
    * a sign-in that reaches several accounts must be an active member row of
    * that account; those that are not are dropped, so a disabled or removed
    * member learns no workspace name or id. A sign-in left with no account is
-   * refused outright, except on a public tool. Then the single-member check.
+   * refused outright, except on a public tool. A call pinned to one account (the
+   * internal Dapti door) is refused there too: it runs as that person or not at
+   * all, never as an anonymous caller. Then the single-member check.
    */
   private async verifyMembers(def: ToolDef, args: unknown, call: McpCall): Promise<McpCall> {
     if (call.login && call.login.accounts.length > 0) {
@@ -231,7 +233,8 @@ export class McpGateway {
       );
       const accounts = call.login.accounts.filter((_, i) => checks[i]);
       if (accounts.length === 0) {
-        if (accessOf(def, (args ?? {}) as Record<string, unknown>) === 'public') return { ...call, principal: null, login: { ...call.login, accounts: [] } };
+        if (!call.pinnedAccountId && accessOf(def, (args ?? {}) as Record<string, unknown>) === 'public')
+          return { ...call, principal: null, login: { ...call.login, accounts: [] } };
         throw this.inactiveMember();
       }
       if (accounts.length !== call.login.accounts.length) {

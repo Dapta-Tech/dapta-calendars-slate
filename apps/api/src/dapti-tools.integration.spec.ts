@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '@slate/db';
 import { DaptiToolsController } from './dapti-tools.controller';
 import { DAPTI_SERVICE_TOKEN_HEADER } from './dapti-tools';
+import { McpGateway } from './mcp/mcp.gateway';
 import { bootHarness, errorText, idem, structured, type Harness } from './mcp/mcp-harness';
 
 /**
@@ -289,6 +290,32 @@ describe('public links are pinned to the account', () => {
       const res = await call(name, { scope: scopeOf(adminSub), args });
       expect(res.status, name).toBe(200);
       expect(errorText(await res.json()), name).toContain('WORKSPACE_MISMATCH');
+    }
+    expect(await count('booking')).toBe(bookings);
+  });
+
+  it('never falls back to an anonymous booking when the member is disabled between the door and the tool', async () => {
+    const found = await call('find_available_slots', { scope: scopeOf(adminSub), args: { booking_page_url: OWN, time_zone: 'UTC' } });
+    const start = structured<{ days: { slots: { start: string }[] }[] }>(await found.json()).days.flatMap((d) => d.slots)[4]!.start;
+    const gateway = h.app.get(McpGateway);
+    const execute = gateway.execute.bind(gateway);
+    const bookings = await count('booking');
+    const attempts: [string, Record<string, unknown>][] = [
+      ['find_available_slots', { booking_page_url: OWN, time_zone: 'UTC' }],
+      ['hold_slot', { booking_page_url: OWN, start, time_zone: 'UTC', idempotency_key: idem('race-hold-000001') }],
+      ['book_meeting', { booking_page_url: OWN, start, attendee, idempotency_key: idem('race-book-000001') }],
+    ];
+    for (const [name, args] of attempts) {
+      const sub = `iam-race-${randomUUID().slice(0, 8)}`;
+      const id = await addMember('admin', sub);
+      const spy = vi.spyOn(gateway, 'execute').mockImplementationOnce(async (...params) => {
+        await h.db.run(sql`UPDATE member SET status = 'disabled' WHERE id = ${id}`);
+        return execute(...params);
+      });
+      const res = await call(name, { scope: scopeOf(sub), args });
+      spy.mockRestore();
+      expect(res.status, name).toBe(200);
+      expect(errorText(await res.json()), name).toContain('FORBIDDEN');
     }
     expect(await count('booking')).toBe(bookings);
   });

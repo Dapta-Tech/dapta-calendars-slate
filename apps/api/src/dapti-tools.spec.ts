@@ -3,6 +3,7 @@
  * key comparison, who is staff, and how every catalog tool is classed.
  */
 import { describe, expect, it } from 'vitest';
+import { serverEnvSchema } from '@slate/config/env';
 import {
   DisabledDaptiToolGateway,
   NOT_WRITE_TOOLS,
@@ -29,6 +30,13 @@ describe('resolveDaptiToolGateway', () => {
     expect(gateway.enabled).toBe(true);
     expect(gateway.authorize(KEY)).toBe(true);
     for (const token of [undefined, '', 'k', `${KEY}k`, KEY.slice(1), KEY.toUpperCase()]) expect(gateway.authorize(token)).toBe(false);
+  });
+
+  it('counts the 32 characters without the spaces around the key', () => {
+    const parse = (value: string) => serverEnvSchema.shape.DAPTI_SERVICE_KEY.safeParse(value);
+    expect(parse(`${'k'.repeat(31)} `).success).toBe(false);
+    expect(parse(` ${'k'.repeat(32)}\n`)).toMatchObject({ success: true, data: 'k'.repeat(32) });
+    expect(parse('  ')).toMatchObject({ success: true, data: undefined });
   });
 
   it('refuses to be built without a key', () => {
