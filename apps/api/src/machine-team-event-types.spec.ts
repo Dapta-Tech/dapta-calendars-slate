@@ -151,7 +151,7 @@ describe('machine routes: team event types by eventTypeId', () => {
     expect(b.host).toEqual(a.host);
   });
 
-  it('a failed host lookup costs a committed booking its email, never its answer', async () => {
+  it('a failed host lookup costs a committed booking its host details, never its answer', async () => {
     const key = await h.key(['availability:read', 'bookings:write']);
     const { slots } = (await (await availability(key, teamEventId)).json()) as { slots: Array<{ startUtc: string }> };
     const startUtc = slots[slots.length - 5]!.startUtc;
@@ -168,10 +168,10 @@ describe('machine routes: team event types by eventTypeId', () => {
     ))!;
     expect(a.host).toEqual({ memberId: a.host.memberId, name: member.display_name, email: null });
 
-    // The replay degrades the same way, and gets the email back with the lookup.
+    // A replay has no other source for the name, and gets both back with the lookup.
     const replay = await book(key, teamEventId, startUtc, 'lookup-down@example.test', 'team-lookup-down');
     expect(replay.status).toBe(201);
-    expect(await replay.json()).toEqual(a);
+    expect(await replay.json()).toEqual({ ...a, host: { memberId: a.host.memberId, name: null, email: null } });
     memberLookup.fails = false;
     const healed = await book(key, teamEventId, startUtc, 'lookup-down@example.test', 'team-lookup-down');
     expect(await healed.json()).toEqual({ ...a, host: { ...a.host, email: member.email } });

@@ -1463,7 +1463,7 @@ export const openapiSpec = {
         description:
           'Books a time for the people in `attendees`. Send an Idempotency-Key so a retry never books twice. ' +
           'A team event type, addressed by `eventTypeId`, is booked with the host its team picks (round-robin, fixed hosts, collective); ' +
-          'the response then adds `host`: `{memberId, name, email}`, where `email` is null when it could not be read.',
+          'the response then adds `host`: `{memberId, name, email}`, where `name` and `email` are null when they could not be read.',
         security: [{ apiKey: [] }],
         parameters: [
           {
